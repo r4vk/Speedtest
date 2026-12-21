@@ -101,11 +101,11 @@ class StreamMonitor:
             await asyncio.to_thread(thread.join, 3)
 
 
-def _utc(epoch: float) -> datetime:
+def from_epoch(epoch: float) -> datetime:
     return datetime.fromtimestamp(epoch, timezone.utc)
 
 
-def _notes(request: Request, pr: ParsedRange) -> list[dict[str, Any]]:
+def notes_for(request: Request, pr: ParsedRange) -> list[dict[str, Any]]:
     start, end = pr.start.timestamp(), pr.end.timestamp()
     notes = streamwatch.notes_between(directory_of(db_path_of(request)), start, end)
     monitor: StreamMonitor | None = getattr(request.app.state, "stream_monitor", None)
@@ -117,11 +117,35 @@ def _notes(request: Request, pr: ParsedRange) -> list[dict[str, Any]]:
     return notes
 
 
-def _event_payload(e: dict[str, Any]) -> dict[str, Any]:
+def matched_marks(
+    db_path: str, pr: ParsedRange, events: list[dict[str, Any]], tallies: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The user's reports, each with what the stream saw around it.
+
+    ``measured`` keeps "the stream saw nothing" apart from "nobody was looking".
+    """
+    marks = []
+    for row in quality_db.query_annotations(db_path, to_iso_z(pr.start), to_iso_z(pr.end)):
+        if row["label"] == "expected":  # a verdict on an outage, not a symptom
+            continue
+        at = parse_dt(row["at"]).timestamp()
+        near = streamwatch.event_near(at, events)
+        marks.append({
+            "id": row["id"],
+            "at": local_iso(row["at"]),
+            "label": row["label"],
+            "note": row["note"],
+            "cause": near["cause"] if near else None,
+            "measured": near is not None or any(t["start"] <= at and t["end"] >= at - 60 for t in tallies),
+        })
+    return marks
+
+
+def event_payload(e: dict[str, Any]) -> dict[str, Any]:
     keys = ("cause", "own_test", "stream_ms", "udp_loss", "udp_ms", "router_loss", "router_ms")
     return {
-        "started_at": local_iso(_utc(e["start"])),
-        "ended_at": local_iso(_utc(e["end"])),
+        "started_at": local_iso(from_epoch(e["start"])),
+        "ended_at": local_iso(from_epoch(e["end"])),
         "seconds": e["end"] - e["start"],
         **{key: e[key] for key in keys},
     }
@@ -136,15 +160,10 @@ def api_stream(request: Request, pr: ParsedRange = Depends(get_range)) -> dict[s
     watcher = monitor.watcher if monitor else None
     last = watcher.last if watcher else None
 
-    summary = streamwatch.summarize(_notes(request, pr))
+    notes = notes_for(request, pr)
+    summary = streamwatch.summarize(notes)
     events = summary.pop("events")
     leaky = summary.pop("leaky_minutes")
-    marks = []
-    for row in quality_db.query_annotations(db_path, to_iso_z(pr.start), to_iso_z(pr.end)):
-        if row["label"] == "expected":  # a verdict on an outage, not a symptom
-            continue
-        near = streamwatch.event_near(parse_dt(row["at"]).timestamp(), events)
-        marks.append({"at": local_iso(row["at"]), "label": row["label"], "cause": near["cause"] if near else None})
     return {
         "range": range_payload(pr.start, pr.end),
         "tz": tz_name(),
@@ -154,7 +173,7 @@ def api_stream(request: Request, pr: ParsedRange = Depends(get_range)) -> dict[s
         "router": settings["gateway_host"],
         "warnings": list(watcher.warnings) if watcher else [],
         "live": last and {
-            "at": local_iso(_utc(last["second"])),
+            "at": local_iso(from_epoch(last["second"])),
             "cause": last["cause"],
             "stream_ms": last["stream"],
             **{f"{key}_ms": last[key][1] for key in ("router", "udp1", "udp2")},
@@ -162,8 +181,8 @@ def api_stream(request: Request, pr: ParsedRange = Depends(get_range)) -> dict[s
         "summary": {**summary, "leaky_minutes": len(leaky)},
         "causes": streamwatch.CAUSES,
         "events_total": len(events),
-        "events": [_event_payload(e) for e in reversed(events[-MAX_EVENTS:])],
-        "marks": marks,
+        "events": [event_payload(e) for e in reversed(events[-MAX_EVENTS:])],
+        "marks": matched_marks(db_path, pr, events, [n for n in notes if n["type"] == "tally"]),
     }
 
 
@@ -171,7 +190,7 @@ def api_stream(request: Request, pr: ParsedRange = Depends(get_range)) -> dict[s
 def api_stream_csv(request: Request, pr: ParsedRange = Depends(get_range)):
     rows: list[list[Any]] = [["started_at", "ended_at", "seconds", "cause", "own_test", "stream_ms",
                               "udp_loss", "udp_ms", "router_loss", "router_ms"]]
-    for note in _notes(request, pr):
+    for note in notes_for(request, pr):
         if note["type"] == "event":
-            rows.append(list(_event_payload(note).values()))
+            rows.append(list(event_payload(note).values()))
     return csv_response("stream-events.csv", rows)

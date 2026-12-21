@@ -290,6 +290,52 @@
 </section>
 
 <section>
+<h2>Krótkie zacięcia (ciągły strumień)</h2>
+{% if stream["measured_seconds"] or stream["events"] %}
+<p>
+  W ciągu {{ stream["measured_seconds"] | seconds }} pomiaru zapisano zacięć: <strong>{{ stream["total"] }}</strong>,
+  łącznie {{ stream["stalled_seconds"] | seconds }}.
+  Średnia strata pakietów UDP: {{ (stream["loss"]["udp1"] * 100 if stream["loss"]["udp1"] is not none else none) | number(2) }} %
+  (Cloudflare) i {{ (stream["loss"]["udp2"] * 100 if stream["loss"]["udp2"] is not none else none) | number(2) }} % (Google).
+</p>
+<p class="muted">
+  Metoda: co sekundę pobierana jest sekunda strumienia bez bufora oraz wysyłane są pakiety UDP do dwóch niezależnych
+  celów i ping do routera. Zacięcie to segment pobierany dłużej niż 1 s albo jednoczesna strata lub skok opóźnienia w obu celach.
+  {% if stream["own_test_events"] %}Pominięto zacięcia w trakcie własnych testów prędkości: {{ stream["own_test_events"] }}.{% endif %}
+</p>
+<table>
+  <tr><th>Gdzie</th><th class="num">Liczba</th><th>Znaczenie</th></tr>
+  {% for row in stream["counts"] %}
+  <tr><td>{{ row["cause"] }}</td><td class="num">{{ row["count"] }}</td><td>{{ row["meaning"] }}</td></tr>
+  {% else %}
+  <tr><td colspan="3" class="empty">brak zacięć</td></tr>
+  {% endfor %}
+</table>
+{% if stream["events"] %}
+{% if stream["total"] > stream["events"] | length %}
+<p class="note">Tabela pokazuje ostatnie {{ stream["events"] | length }} z {{ stream["total"] }} zacięć.</p>
+{% endif %}
+<table>
+  <tr><th>Początek</th><th class="num">Czas [s]</th><th>Gdzie</th><th class="num">Segment [ms]</th>
+      <th class="num">Strata UDP [%]</th><th class="num">Strata do routera [%]</th></tr>
+  {% for event in stream["events"] %}
+  <tr>
+    <td>{{ event["started_at"] }}</td>
+    <td class="num">{{ event["seconds"] }}</td>
+    <td>{{ event["cause"] }}</td>
+    <td class="num">{{ event["stream_ms"] | number(0) }}</td>
+    <td class="num">{{ (event["udp_loss"] * 100 if event["udp_loss"] is not none else none) | number(0) }}</td>
+    <td class="num">{{ (event["router_loss"] * 100 if event["router_loss"] is not none else none) | number(0) }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% else %}
+<p class="empty">Ciągły pomiar nie działał w tym zakresie (brak danych).</p>
+{% endif %}
+</section>
+
+<section>
 <h2>Testy obciążeniowe</h2>
 <table>
   <tr>

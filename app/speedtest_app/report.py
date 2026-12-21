@@ -18,7 +18,7 @@ from typing import Any, Mapping, Sequence
 
 from jinja2 import Environment, PackageLoader, select_autoescape
 
-from . import quality_db
+from . import quality_db, streamwatch
 from .coverage import clip_to_observed, coverage, observed_intervals
 from .db import TimeRange, query_connectivity_periods
 from .quality_settings import INCIDENT_THRESHOLD_KEYS, parse_settings, read_quality_settings
@@ -39,6 +39,7 @@ from .quality_views import (
     target_stats_entries,
     tz_name,
 )
+from .stream_monitor import directory_of, event_payload
 from .stats import bucket_rows, compute_stats
 from .time_utils import parse_dt, to_iso_z, to_local_display
 
@@ -447,6 +448,29 @@ def dropped_rows_note(scheduler: Mapping[str, Any] | None) -> str | None:
     )
 
 
+#: Rows of the stall table; the counts above it always cover every stall.
+MAX_REPORT_STALLS = 200
+
+
+def _stream_section(db_path: str, start: datetime, end: datetime) -> dict[str, Any]:
+    """Short stalls seen by the continuous stream, without the ones our own speed test caused."""
+    notes = streamwatch.notes_between(directory_of(db_path), start.timestamp(), end.timestamp())
+    summary = streamwatch.summarize(notes)
+    events = [event for event in summary["events"] if not event.get("own_test")]
+    return {
+        "measured_seconds": summary["seconds"],
+        "stalled_seconds": sum(event["end"] - event["start"] for event in events),
+        "total": len(events),
+        "own_test_events": summary["own_test_events"],
+        "counts": [
+            {"cause": cause, "count": count, "meaning": streamwatch.CAUSES[cause]}
+            for cause, count in sorted(summary["counts"].items(), key=lambda item: -item[1])
+        ],
+        "loss": summary["loss"],
+        "events": [event_payload(event) for event in events[-MAX_REPORT_STALLS:]],
+    }
+
+
 def build_report_model(
     db_path: str,
     start: datetime,
@@ -528,6 +552,7 @@ def build_report_model(
         "targets": entries,
         "legacy_tcp": legacy_tcp_counters(db_path, start, end),
         "incidents": _incident_entries(db_path, start, end, now, names),
+        "stream": _stream_section(db_path, start, end),
         "load_tests": load_tests,
         "annotations": [
             {

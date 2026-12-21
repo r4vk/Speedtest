@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import api_ingest, api_quality, api_quality_exports, quality_db, retention, stream_monitor
+from . import api_ingest, api_quality, api_quality_exports, overview, quality_db, retention, stream_monitor
 from .api_quality import ExpectedMark
 from .api_retention import router as retention_router
 from .config import AppConfig
@@ -241,6 +241,7 @@ app.include_router(api_quality.router)
 app.include_router(api_quality_exports.router)
 app.include_router(api_ingest.router)
 app.include_router(stream_monitor.router)
+app.include_router(overview.router)
 _BASE_DIR = Path(__file__).resolve().parent.parent
 _STATIC_DIR = _BASE_DIR / "static"
 app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
