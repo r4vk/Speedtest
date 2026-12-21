@@ -194,9 +194,9 @@ Dla zakresów starszych niż `retention_raw_days` surowe dane nie są już dost�
 ### Wyniki z innych urządzeń (Mac z NetLogiem)
 
 Inne urządzenia mogą wysyłać swoje pomiary na serwer, np. Mac na Wi-Fi z aplikacją NetLog (`macos-agent/`).
-W panelu: **Ustawienia → Urządzenia wysyłające wyniki → Dodaj urządzenie**. Token pokazuje się tylko raz;
+W panelu: **Ustawienia → Urządzenia → Dodaj urządzenie**. Token pokazuje się tylko raz;
 wklej go w ustawieniach NetLoga. Wyniki urządzeń **nie są wliczane** do statystyk, incydentów, agregatów,
-raportu ani eksportów serwera — widać je tylko w sekcji „Porównanie: urządzenie i ten serwer”, na tych samych
+raportu ani eksportów serwera — widać je tylko w widoku **Łącze**, w części „Porównanie: urządzenie i ten serwer”, na tych samych
 przedziałach czasu co pomiary serwera. Przyjmowane są wyniki tylko dla celów, które serwer zna (po nazwie albo
 po protokole i adresie, np. `1.1.1.1` → `cloudflare-dns`). Wysłane wyniki nie są zapisywane od razu — trafiają
 do tego samego bufora w pamięci co pomiary serwera i zapisują się razem z nimi co `PROBE_FLUSH_SECONDS`, więc

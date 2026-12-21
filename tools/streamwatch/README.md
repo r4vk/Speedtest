@@ -23,10 +23,10 @@ wyższe niż zwykle. Wykrywa to przerwy od ok. 0,6 s; krótsze tylko czasem. Zł
 
 ## Na NAS-ie: panel Speedtest
 
-1. Zaktualizuj Speedtest do wersji z panelem **Zacięcia (ciągły strumień)**.
+1. Zaktualizuj Speedtest do wersji z widokiem **Zacięcia**.
 2. Wpisz adres routera w Ustawienia → Cele (`gateway_host`). Bez niego nie da się odróżnić sieci domowej od operatora.
-3. Włącz przełącznik w panelu. Pierwsze wyniki są po kilku sekundach.
-4. Gdy coś się zatnie, kliknij **Teraz się zacięło**, choćby z telefonu. Panel pokaże, czy NAS też to widział.
+3. Włącz pomiar w widoku **Zacięcia** albo przyciskiem na ekranie **Przegląd**. Pierwsze wyniki są po kilku sekundach.
+4. Gdy coś się zatnie, kliknij **Teraz się zacięło** u góry panelu, choćby z telefonu. Panel pokaże, czy NAS też to widział.
 
 Zdarzenia w trakcie własnego testu prędkości są oznaczone i niewliczane, bo test sam zapycha łącze.
 Zapis: `<DATA_DIR>/streamwatch`.

@@ -12,7 +12,7 @@ from speedtest_app.streamwatch import LAN, TCP, UNKNOWN, WAN
 
 
 def verdict(**kwargs):
-    base = dict(enabled=True, seconds=7200, counts={}, stalled_seconds=0, marks=[], incidents=0, outages=0,
+    base = dict(enabled=True, seconds=7200, counts={}, marks=[], incidents=0, outages=0,
                 ping_measured=True)
     return diagnose(**{**base, **kwargs})
 
@@ -30,7 +30,7 @@ UNWATCHED = {"measured": False, "cause": None}
         ({"seconds": 0, "enabled": False, "incidents": 2}, "warn", "Ping wykrył", "enable_stream"),
         ({"seconds": 0, "ping_measured": False}, "none", "Brak pomiarów", ""),
         ({"incidents": 1}, "warn", "ping zapisał", ""),
-        ({"counts": {WAN: 2}}, "warn", "za mało", ""),
+        ({"counts": {WAN: 2}}, "warn", "Za mało", ""),
         ({"counts": {WAN: 8, TCP: 2}}, "bad", "za routerem", "report"),
         ({"counts": {LAN: 5}}, "bad", "sieci domowej", ""),
         ({"counts": {UNKNOWN: 5}}, "bad", "nie wiadomo gdzie", "set_router"),

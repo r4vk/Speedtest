@@ -11,8 +11,8 @@ const Devices = (() => {
   let compareChart = null;
   let lastParams = null;
 
-  const SERVER_COLOR = "#22c55e";
-  const DEVICE_COLOR = "#f59e0b";
+  const SERVER_COLOR = "#6fb7e9";
+  const DEVICE_COLOR = "#f2b441";
 
   function el(id) {
     return document.getElementById(id);
@@ -32,15 +32,13 @@ const Devices = (() => {
     return s < 1 ? `${Math.round(ms)} ms` : `${ms < 0 ? "−" : ""}${s.toFixed(1)} s`;
   }
 
-  function fmtWhen(iso) {
-    return iso ? iso.replace("T", " ").slice(0, 19) : "nigdy";
-  }
+  const lastSeen = (iso) => (iso ? fmtWhen(iso) : "nigdy");
 
   function flash(id, text, ok) {
     const node = el(id);
     if (!node) return;
     node.textContent = text;
-    node.style.color = ok ? "rgba(34,197,94,.95)" : "rgba(239,68,68,.95)";
+    node.style.color = ok ? "var(--good)" : "var(--bad)";
     setTimeout(() => {
       node.textContent = "";
       node.style.color = "";
@@ -81,7 +79,7 @@ const Devices = (() => {
     }
     for (const d of list) {
       const tr = document.createElement("tr");
-      for (const text of [d.name, d.id, fmtWhen(d.last_seen_at), fmtSkew(d.last_skew_ms)]) {
+      for (const text of [d.name, d.id, lastSeen(d.last_seen_at), fmtSkew(d.last_skew_ms)]) {
         const td = document.createElement("td");
         td.textContent = text;
         tr.appendChild(td);
@@ -228,7 +226,6 @@ const Devices = (() => {
     const pad = (lastCompare.bucket_seconds || 60) * 1000;
     const xMin = measured.length ? Math.min(...measured) - pad : undefined;
     const xMax = measured.length ? Math.max(...measured) + 2 * pad : undefined;
-    const text =(getComputedStyle(document.documentElement).getPropertyValue("--text") || "").trim() || "#e7ecff";
     compareChart = new Chart(canvas, {
       type: "bar",
       data: {
@@ -240,10 +237,10 @@ const Devices = (() => {
       options: {
         animation: false,
         parsing: false,
-        plugins: { legend: { labels: { color: text } } },
+        plugins: { legend: { align: "start", labels: { boxWidth: 12, boxHeight: 12 } } },
         scales: {
-          x: { type: "time", min: xMin, max: xMax, offset: true, ticks: { color: text } },
-          y: { beginAtZero: true, suggestedMax: 5, title: { display: true, text: "utrata %", color: text }, ticks: { color: text } },
+          x: { type: "time", min: xMin, max: xMax, offset: true, ticks: { maxRotation: 0 } },
+          y: { beginAtZero: true, suggestedMax: 5, title: { display: true, text: "%" } },
         },
       },
     });
@@ -253,11 +250,10 @@ const Devices = (() => {
     const wrap = el("q-compare-wrap");
     const deviceId = el("q-compare-device")?.value;
     if (!wrap) return;
-    if (!deviceId) {
-      wrap.style.display = "none";
-      return;
-    }
+    // blok razem z linią nad nim, żeby bez urządzeń nie zostawała pusta sekcja
+    el("compare-block").hidden = !deviceId;
     wrap.style.display = "";
+    if (!deviceId) return;
     const q = new URLSearchParams(params || "");
     q.set("device", deviceId);
     const resp = await fetch(`/api/quality/compare?${q}`);
@@ -271,7 +267,7 @@ const Devices = (() => {
     lastCompare = await resp.json();
     const d = lastCompare.device;
     const info = el("q-compare-device-info");
-    if (info) info.textContent = `ostatnia wysyłka: ${fmtWhen(d.last_seen_at)}, przesunięcie zegara: ${fmtSkew(d.last_skew_ms)}`;
+    if (info) info.textContent = `ostatnia wysyłka: ${lastSeen(d.last_seen_at)}, przesunięcie zegara: ${fmtSkew(d.last_skew_ms)}`;
     if (msg) {
       msg.textContent = (lastCompare.targets || []).length
         ? ""
@@ -293,6 +289,9 @@ const Devices = (() => {
     }
   }
 
+  /** Sama lista urządzeń, przy otwarciu ustawień. */
+  const refreshList = () => loadDevices().catch((err) => flash("q-devices-msg", err.message, false));
+
   function init() {
     el("q-device-form")?.addEventListener("submit", onAddDevice);
     el("q-devices-tbody")?.addEventListener("click", onDevicesTableClick);
@@ -302,5 +301,5 @@ const Devices = (() => {
 
   if (typeof document !== "undefined") init();
 
-  return { refresh, fmtSkew };
+  return { refresh, refreshList, fmtSkew };
 })();

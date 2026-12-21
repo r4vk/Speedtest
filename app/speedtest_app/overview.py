@@ -62,7 +62,6 @@ def diagnose(
     enabled: bool,
     seconds: float,
     counts: Mapping[str, int],
-    stalled_seconds: float,
     marks: Sequence[Mapping[str, Any]],
     incidents: int,
     outages: int,
@@ -77,7 +76,7 @@ def diagnose(
     total = sum(counts.values())
     checked = [m for m in marks if m["measured"]]
     unseen = [m for m in checked if not m["cause"]]
-    when = f" Większość przypada między {peak[0]}:00 a {peak[1]}:00." if peak else ""
+    when = f", głównie {peak[0]}:00–{peak[1]}:00" if peak else ""
 
     if not seconds:
         extra = []
@@ -91,26 +90,26 @@ def diagnose(
             return verdict("none", "Brak pomiarów w tym okresie", "Wybierz inny zakres albo włącz pomiar.", step, action)
         if extra:
             return verdict("warn", "Ping wykrył problemy z łączem", f"Zapisał {' i '.join(extra)}.", step, action)
-        return verdict("none", "Ping nie pokazuje problemów, ale krótkich zacięć nikt nie mierzył",
-                       "Ping co sekundę nie widzi zacięć, które czuć w grze lub filmie.", step, action)
+        return verdict("none", "Krótkich zacięć nikt nie mierzył",
+                       "Sam ping nie pokazuje problemów.", step, action)
 
-    summary = f"{plural(total, 'zacięcie', 'zacięcia', 'zacięć')}, razem {duration(stalled_seconds)}."
+    summary = plural(total, "zacięcie", "zacięcia", "zacięć")
 
     # The user felt it and this device did not: the most useful finding there is.
     if len(checked) >= MIN_EVENTS and len(unseen) / len(checked) >= MAJORITY:
         return verdict(
             "warn", "Problem jest raczej poza łączem",
-            f"Pomiar z tego serwera nie widział {len(unseen)} z {len(checked)} Twoich zgłoszeń.",
+            f"Pomiar nie widział {len(unseen)} z {len(checked)} Twoich zgłoszeń.",
             "Sprawdź Wi-Fi i samo urządzenie, na którym się zacina: podłącz je kablem i porównaj.",
         )
     if not total:
         if incidents or outages:
-            return verdict("warn", "Bez krótkich zacięć, ale ping zapisał problemy",
+            return verdict("warn", "Bez zacięć, ale ping zapisał problemy",
                            "Szczegóły są w widoku Łącze.")
-        return verdict("good", "Nie wykryto zacięć", f"Ciągły pomiar trwał {duration(seconds)}.",
+        return verdict("good", "Nie wykryto zacięć", f"Zmierzono {duration(seconds)}.",
                        "Jeśli mimo to coś się zatnie, kliknij „Teraz się zacięło”.")
     if total < MIN_EVENTS:
-        return verdict("warn", "Pojedyncze zacięcia, za mało na wniosek", summary,
+        return verdict("warn", "Za mało zacięć na wniosek", summary,
                        "Zostaw pomiar włączony na kilka dni.")
 
     place, n = max(counts.items(), key=lambda item: item[1])
@@ -121,12 +120,12 @@ def diagnose(
                        "Porównaj przyczyny w widoku Zacięcia.")
     if place == WAN:
         return verdict(
-            "bad", "Problem leży za routerem", f"{detail} Router w tym czasie odpowiadał.",
-            "Sprawdź, czy ktoś w domu nie zapycha wtedy łącza. Jeśli nie, wyślij raport operatorowi.", "report")
+            "bad", "Problem leży za routerem", detail,
+            "Router w tym czasie odpowiadał. Sprawdź, czy ktoś w domu nie zapycha wtedy łącza. Jeśli nie, wyślij raport operatorowi.", "report")
     if place == LAN:
         return verdict(
-            "bad", "Problem leży w sieci domowej", f"{detail} Pakiety ginęły już na drodze do routera.",
-            "Sprawdź kabel, przełącznik i sam router.")
+            "bad", "Problem leży w sieci domowej", detail,
+            "Pakiety ginęły już na drodze do routera. Sprawdź kabel, przełącznik i sam router.")
     if place == UNKNOWN:
         return verdict(
             "bad", "Łącze się zacina, ale nie wiadomo gdzie", detail,
@@ -194,7 +193,7 @@ def api_overview(request: Request, pr: ParsedRange = Depends(get_range)) -> dict
         "stream_enabled": settings["stream_enabled"],
         "verdict": diagnose(
             enabled=settings["stream_enabled"], seconds=summary["seconds"], counts=summary["counts"],
-            stalled_seconds=stalled_seconds, marks=marks, incidents=len(incidents), outages=len(outages),
+            marks=marks, incidents=len(incidents), outages=len(outages),
             ping_measured=bool(cov["observed_seconds"]), peak=peak_window(per_hour, measured),
         ),
         "facts": {

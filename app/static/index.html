@@ -3,70 +3,408 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0e1b24" />
     <title>Speedtest Monitor</title>
+    <link rel="icon" href="data:," />
+    <!-- Biblioteki i krój pisma są w obrazie: panel musi działać także wtedy, gdy nie ma internetu. -->
+    <link rel="preload" href="/static/vendor/fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/static/vendor/flatpickr.min.css" />
     <link rel="stylesheet" href="/static/styles.css" />
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/flatpickr.min.css" />
-    <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-    <script defer src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
-    <script defer src="https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/flatpickr.min.js"></script>
+    <script defer src="/static/vendor/chart.umd.js"></script>
+    <script defer src="/static/vendor/chartjs-adapter-date-fns.bundle.min.js"></script>
+    <script defer src="/static/vendor/flatpickr.min.js"></script>
+    <script defer src="/static/vendor/flatpickr.pl.js"></script>
+    <script defer src="/static/app.js"></script>
+    <script defer src="/static/quality.js"></script>
+    <script defer src="/static/devices.js"></script>
+    <script defer src="/static/stream.js"></script>
+    <script defer src="/static/overview.js"></script>
   </head>
   <body>
-    <main class="container">
-      <header class="header">
+    <header class="top">
+      <div class="container top-in">
         <h1>Speedtest Monitor</h1>
-        <div class="header-right">
-          <div class="badges">
-            <span id="badge-online" class="badge badge-gray">...</span>
-            <span id="badge-last" class="badge badge-gray">...</span>
-          </div>
-          <span id="last-ok-time" class="last-ok-time" style="display:none;"></span>
-          <div id="q-status-strip" class="q-status-strip" aria-live="polite">
-            <span id="q-badge-availability" class="badge badge-gray">Dostępność: -</span>
-            <span id="q-badge-quality" class="badge badge-gray">Jakość: -</span>
-            <span id="q-badge-lan" class="badge badge-bad" style="display:none;">LAN: pogorszona</span>
-            <span id="q-icmp-hint" class="q-hint q-hint-warn" style="display:none;"></span>
-            <span id="q-blocked-hint" class="q-hint q-hint-warn" style="display:none;"></span>
-            <span id="q-coverage-24h" class="q-hint">pokrycie danych 24h: – %</span>
-            <span id="q-lost-rows" class="badge badge-bad" style="display:none;"></span>
-            <span id="q-loop-hint" class="q-hint" style="display:none;"
-                  title="Niewykonany pomiar: sonda pominęła zaplanowany moment, bo poprzednia próba trwała dłużej niż interwał. Wznowienie sondy: pętla pomiarowa celu przestała działać i została uruchomiona ponownie."></span>
-          </div>
+        <span id="badge-online" class="badge badge-gray">Łączenie…</span>
+        <div class="top-actions">
+          <button id="s-mark" class="btn-primary" type="button" title="Zapisz moment, w którym coś się przycięło. Panel porówna go z pomiarem.">Teraz się zacięło</button>
+          <button id="open-settings" type="button">Ustawienia</button>
         </div>
-      </header>
+        <nav id="views" class="views" aria-label="Widoki">
+          <a href="#przeglad">Przegląd</a>
+          <a href="#zaciecia">Zacięcia</a>
+          <a href="#lacze">Łącze</a>
+          <a href="#predkosc">Prędkość</a>
+          <a href="#narzedzia">Narzędzia</a>
+        </nav>
+      </div>
+    </header>
 
-      <section class="panel">
-        <h2>Zakres</h2>
-        <div class="range">
-          <label>
-            Od (data i czas)
-            <input id="from" type="text" placeholder="2026-01-28 00:00:00" />
-          </label>
-          <label>
-            Do (data i czas)
-            <input id="to" type="text" placeholder="2026-01-28 23:59:59" />
-          </label>
+    <main class="container">
+      <div class="notices" aria-live="polite">
+        <p id="q-badge-lan" class="notice notice-bad" style="display:none;">Sieć domowa działa teraz gorzej: router odpowiada wolno albo gubi pakiety.</p>
+        <p id="q-icmp-hint" class="notice" style="display:none;"></p>
+        <p id="q-blocked-hint" class="notice" style="display:none;"></p>
+        <p id="q-lost-rows" class="notice notice-bad" style="display:none;"></p>
+      </div>
+
+      <div id="range-bar" class="range-bar">
+        <div id="range-presets" class="seg" role="group" aria-label="Okres">
+          <button type="button" data-range="1">1 h</button>
+          <button type="button" data-range="24">24 h</button>
+          <button type="button" data-range="168">7 dni</button>
+          <button type="button" data-range="720">30 dni</button>
+          <button type="button" data-range="custom">Własny</button>
         </div>
-        <div class="toolbar">
-          <button id="refresh">Odśwież</button>
-          <a id="export-speed" class="linkbtn" href="#">CSV: prędkość</a>
-          <a id="export-outages" class="linkbtn" href="#">CSV: awarie</a>
-          <a id="export-pings" class="linkbtn" href="#">CSV: pingi</a>
-          <button id="run-speedtest" class="btn-run-speedtest" type="button">Uruchom test</button>
-          <button id="open-settings" class="btn-secondary" type="button">Ustawienia</button>
+        <form id="range-custom" class="range-custom" hidden>
+          <label>Od <input id="from" type="text" autocomplete="off" /></label>
+          <label>Do <input id="to" type="text" autocomplete="off" placeholder="teraz" /></label>
+          <button id="refresh" type="submit">Pokaż</button>
+        </form>
+        <details id="export-menu" class="menu">
+          <summary>Eksport</summary>
+          <div class="menu-list" id="q-export-toolbar">
+            <a id="q-export-report" href="#" target="_blank" rel="noopener"><b>Raport dla operatora</b> (HTML)</a>
+            <a id="s-export" href="#">Zacięcia (CSV)</a>
+            <a id="export-outages" href="#">Awarie (CSV)</a>
+            <a id="q-export-incidents" href="#">Incydenty (CSV)</a>
+            <a id="export-speed" href="#">Prędkość (CSV)</a>
+            <a id="export-pings" href="#">Test łączności (CSV)</a>
+            <a id="q-export-probes" href="#">Wszystkie pomiary ping (CSV)</a>
+            <a id="q-export-aggregates" href="#">Pomiary godzinowe (CSV)</a>
+            <a id="q-export-loadtests" href="#">Testy obciążeniowe (CSV)</a>
+          </div>
+        </details>
+      </div>
+
+      <!-- Widok: Przegląd -->
+      <section class="view" id="view-przeglad" aria-label="Przegląd" hidden>
+        <div class="hero">
+          <div id="o-verdict" class="verdict" data-tone="none">
+            <h2 id="o-title">Ładowanie…</h2>
+            <p id="o-detail"></p>
+            <button id="o-action" class="btn-primary" type="button" hidden></button>
+            <details id="o-more" class="verdict-more">
+              <summary>Co zrobić</summary>
+              <p id="o-step"></p>
+            </details>
+          </div>
+          <ol id="o-path" class="path" aria-label="Droga pakietów teraz"></ol>
         </div>
-        <p class="hint">Puste pola = ostatnie 24h.</p>
+
+        <dl id="o-facts" class="tiles"></dl>
+
+        <div class="block">
+          <div class="block-head">
+            <h3>Oś czasu</h3>
+            <ul id="o-legend" class="legend"></ul>
+          </div>
+          <div id="o-ribbon" class="ribbon"></div>
+        </div>
+
+        <div id="o-hours-block" class="block" hidden>
+          <h3>O której się zacina</h3>
+          <div id="o-hours" class="hours"></div>
+        </div>
       </section>
 
-      <dialog id="settings-modal" class="modal">
-        <div class="modal-card">
-          <div class="modal-head">
-            <h3>Ustawienia</h3>
-            <button id="close-settings" class="iconbtn" type="button" aria-label="Zamknij">×</button>
+      <!-- Widok: Zacięcia -->
+      <section class="view" id="view-zaciecia" aria-label="Zacięcia" hidden>
+        <div id="stream-panel">
+          <div class="block">
+            <div class="block-head">
+              <h2>Ciągły pomiar zacięć</h2>
+              <label class="toggle-switch">
+                <input type="checkbox" id="s-enabled" />
+                <span class="toggle-slider"></span>
+                <span class="toggle-label">Włączony</span>
+              </label>
+            </div>
+            <p class="lead">
+              Bez przerwy pobiera strumień o przepływności wideo najniższej jakości, bez bufora, i wysyła pakiety jak gra.
+              Łapie zacięcia od ok. 0,6 s, których ping co sekundę i test prędkości nie widzą.
+            </p>
+            <p id="s-live" class="live" aria-live="polite">Ładowanie…</p>
+            <p id="s-warnings" class="notice" style="display:none;"></p>
+            <div class="inline-field">
+              <label for="s-kbps">Przepływność (kb/s)</label>
+              <input id="s-kbps" type="number" min="100" max="20000" step="100" />
+              <span id="s-usage" class="hint"></span>
+            </div>
           </div>
 
+          <div class="block">
+            <h3>Gdzie powstają</h3>
+            <div id="s-causes" class="causes"></div>
+            <p id="s-summary" class="hint"></p>
+          </div>
+
+          <div class="block">
+            <h3>Lista zacięć</h3>
+            <div class="q-table-wrap">
+              <table class="tool-table">
+                <thead>
+                  <tr><th scope="col">Początek</th><th scope="col">Trwało</th><th scope="col">Gdzie</th><th scope="col">Sekunda wideo pobrana w</th><th scope="col">Pakiety do internetu</th><th scope="col">Pakiety do routera</th></tr>
+                </thead>
+                <tbody id="s-events"></tbody>
+              </table>
+            </div>
+            <button id="s-more" type="button" hidden></button>
+          </div>
+
+          <div class="block">
+            <h3>Twoje zgłoszenia</h3>
+            <p class="lead">Przycisk „Teraz się zacięło” zapisuje bieżący moment. Panel sprawdza, czy pomiar widział wtedy to samo, i tak odróżnia problem łącza od problemu z Wi-Fi albo samym urządzeniem.</p>
+            <div id="s-marks" class="q-annotations-list"></div>
+            <details class="q-glossary">
+              <summary>Dodaj zgłoszenie z przeszłości</summary>
+        <form id="q-annotation-form" class="q-annotation-form">
+          <label>
+            Data i czas
+            <input id="q-annotation-at" type="text" autocomplete="off" placeholder="teraz" />
+          </label>
+          <label>
+            Etykieta
+            <select id="q-annotation-label">
+              <option value="zacięcie TV">zacięcie TV</option>
+              <option value="zerwane połączenie wideo">zerwane połączenie wideo</option>
+              <option value="wolne strony">wolne strony</option>
+              <option value="inne">inne</option>
+            </select>
+          </label>
+          <label>
+            Notatka
+            <input id="q-annotation-note" type="text" placeholder="opcjonalny opis" />
+          </label>
+          <button type="submit">Dodaj zgłoszenie</button>
+          <span id="q-annotation-msg" class="cfgmsg"></span>
+        </form>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <!-- Widok: Łącze -->
+      <section class="view" id="view-lacze" aria-label="Łącze" hidden>
+        <div class="block" id="quality-panel">
+        <h2>Jakość łącza</h2>
+        <p id="q-range-error" class="tool-error" style="display:none;" role="alert"></p>
+
+        <p id="q-summary" class="q-summary" aria-live="polite">Ładowanie danych…</p>
+
+        <div class="block-head">
+          <h3>Czas odpowiedzi (ping)</h3>
+          <div id="q-target-toggles" class="q-target-toggles" role="group" aria-label="Cele na wykresie"></div>
+        </div>
+        <p class="hint">Im niżej, tym lepiej. Linia ciągła to typowy czas odpowiedzi, przerywana to wolniejsze odpowiedzi (95 na 100 było szybszych). Trójkąt ▲ oznacza wartość większą niż skala, dokładną liczbę pokaże najechanie myszką.</p>
+        <div class="chart-box"><canvas id="qualityChart"></canvas></div>
+
+        <h3 class="chart-title">Utrata pakietów</h3>
+        <div class="chart-box chart-box-xs"><canvas id="qualityLossChart"></canvas></div>
+        <div class="legend">
+          <span><i class="q-swatch q-swatch-incident"></i> Incydent</span>
+          <span><i class="q-swatch q-swatch-expected"></i> Incydent spodziewany</span>
+          <span><i class="q-swatch q-swatch-gap"></i> Brak danych</span>
+          <span><i class="q-swatch q-swatch-loadtest"></i> Test obciążeniowy</span>
+          <span><i class="q-swatch q-swatch-annotation"></i> Twoje zgłoszenie</span>
+        </div>
+        <p id="q-chart-caption" class="hint"></p>
+        </div>
+
+        <div class="block">
+        <div class="block-head">
+          <h3>Cele</h3>
+          <label class="check"><input type="checkbox" id="q-stats-details" /> Pokaż wszystkie kolumny</label>
+        </div>
+        <div class="q-table-wrap">
+          <table class="tool-table stats-short" id="q-stats-table">
+            <thead>
+              <tr>
+                <th scope="col" title="Miejsce, do którego wysyłane są sprawdzenia">Cel</th>
+                <th scope="col" title="Rodzaj sprawdzenia: ping (icmp), połączenie (tcp), zapytanie DNS albo otwarcie strony (https)">Metoda</th>
+                <th scope="col" title="Prosta ocena na podstawie utraty pakietów i równości odpowiedzi">Ocena</th>
+                <th scope="col" class="num" title="Jaka część sprawdzeń nie dostała odpowiedzi. Poniżej 0,5% to bardzo dobrze">Utrata pakietów</th>
+                <th scope="col" class="num" title="p50: połowa odpowiedzi była szybsza niż ta wartość">Typowy ping (p50)</th>
+                <th scope="col" class="num" title="p95: 95 na 100 odpowiedzi było szybszych niż ta wartość">Wolniejsze (p95)</th>
+                <th scope="col" class="num" title="Jitter: o ile średnio różnią się dwie kolejne odpowiedzi. Mało = stabilnie">Wahania (jitter)</th>
+                <th scope="col" class="num" title="Najwięcej sprawdzeń z rzędu bez odpowiedzi">Najdłuższa przerwa</th>
+                <th scope="col" class="num more" title="p99: 99 na 100 odpowiedzi było szybszych niż ta wartość">Najgorsze chwile (p99)</th>
+                <th scope="col" class="num more" title="Najwolniejsza pojedyncza odpowiedź">Rekord (max)</th>
+                <th scope="col" class="num more" title="Ile sprawdzeń wykonano w wybranym okresie">Próby</th>
+                <th scope="col" class="num more" title="Sprawdzenia, na które przyszła odpowiedź">Udane</th>
+                <th scope="col" class="num more" title="Sprawdzenia bez odpowiedzi w czasie oczekiwania. To one liczą się jako utrata">Bez odpowiedzi</th>
+                <th scope="col" class="num more" title="Pomiar się nie udał (np. brak uprawnień, błąd nazwy). To nie jest utrata pakietów">Błędy pomiaru</th>
+              </tr>
+            </thead>
+            <tbody id="q-stats-tbody"></tbody>
+            <tfoot>
+              <tr id="q-stats-sum-row"></tr>
+            </tfoot>
+          </table>
+        </div>
+        <p id="q-stats-nodata" class="hint"></p>
+        <p class="hint"><span id="q-coverage-24h"></span> <span id="q-loop-hint" style="display:none;" title="Niewykonany pomiar: sonda pominęła zaplanowany moment, bo poprzednia próba trwała dłużej niż interwał. Wznowienie sondy: pętla pomiarowa celu przestała działać i została uruchomiona ponownie."></span></p>
+        <div id="q-legacy-tcp-wrap" style="display:none;">
+          <h3>Dotychczasowe pomiary TCP (legacy)</h3>
+          <table class="tool-table" id="q-legacy-tcp-table">
+            <thead>
+              <tr><th scope="col">Próby</th><th scope="col">Błędy</th></tr>
+            </thead>
+            <tbody id="q-legacy-tcp-tbody"></tbody>
+          </table>
+        </div>
+        <details class="q-glossary">
+          <summary>Jak czytać te wykresy i liczby</summary>
+          <dl>
+            <dt>Ping (RTT)</dt>
+            <dd>Czas, jaki mija między wysłaniem krótkiego „pytania” do serwera a odebraniem odpowiedzi, w milisekundach (ms; 1000 ms = 1 s). Im mniej, tym lepiej. Dla przeglądania stron i filmów liczy się mniej niż ok. 50 ms, dla gier i rozmów wideo — im niżej, tym lepiej.</dd>
+            <dt>Typowy ping (p50)</dt>
+            <dd>Połowa odpowiedzi była szybsza niż ta wartość, połowa wolniejsza — czyli „zwykły” czas odpowiedzi (mediana). Tak działa łącze w większości chwil.</dd>
+            <dt>Wolniejsze odpowiedzi (p95)</dt>
+            <dd>95 na 100 odpowiedzi było szybszych niż ta wartość. Pokazuje, jak łącze działa w tych gorszych chwilach — gdy p95 jest bliskie typowemu pingowi, łącze jest równe i przewidywalne.</dd>
+            <dt>Najgorsze chwile (p99)</dt>
+            <dd>99 na 100 odpowiedzi było szybszych. Wartość mówi o rzadkich, ale zauważalnych „zacięciach” (np. na chwilę zamarznięty film lub rozmowa).</dd>
+            <dt>Rekord (max)</dt>
+            <dd>Najwolniejsza pojedyncza odpowiedź w całym okresie. To jedna próba, więc zwykle jest wielokrotnie większa od reszty i nie powinna niepokoić, jeśli nic poza nią nie odstaje.</dd>
+            <dt>Wahania pingu (jitter)</dt>
+            <dd>O ile średnio różnią się dwie kolejne odpowiedzi. Mała wartość = łącze działa stabilnie; duża = ping „skacze”, co psuje rozmowy wideo i gry nawet przy niskim średnim pingu.</dd>
+            <dt>Utrata pakietów</dt>
+            <dd>Jaka część sprawdzeń nie dostała odpowiedzi w czasie oczekiwania. Poniżej 0,5% to wynik bardzo dobry; powyżej 2% zwykle da się to odczuć (zacinanie, ponowne ładowanie stron). Błędy samego pomiaru nie są wliczane do utraty.</dd>
+            <dt>Najdłuższa przerwa</dt>
+            <dd>Najwięcej sprawdzeń z rzędu, które pozostały bez odpowiedzi. Przy sprawdzaniu raz na sekundę „48” oznacza przerwę rzędu 48 sekund.</dd>
+            <dt>Ocena</dt>
+            <dd>Prosta ocena celu na podstawie utraty pakietów i tego, jak bardzo wolniejsze odpowiedzi odstają od typowych — dla każdego typu pomiaru osobno, bo np. otwarcie strony (HTTPS) z natury trwa dłużej niż ping. Świetnie: utrata poniżej 0,5%, wyniki równe. Dobrze: poniżej 2%, drobne wahania. Słabo: ponad 2% lub duże skoki.</dd>
+            <dt>Cele</dt>
+            <dd>To różne miejsca, do których łącze wysyła sprawdzenia. <b>Router (gateway)</b> to Twoja sieć domowa; <b>Cloudflare, Google, Quad9</b> to internet. Jeśli router odpowiada dobrze, a internet źle — problem leży po stronie dostawcy; jeśli źle odpowiada już router — w sieci domowej (Wi-Fi, kabel, urządzenie).</dd>
+          </dl>
+        </details>
+        </div>
+
+        <div class="block">
+        <h3>Incydenty</h3>
+        <label class="check" for="q-incidents-hide-expected">
+          <input type="checkbox" id="q-incidents-hide-expected" />
+          <span>Pomiń spodziewane incydenty</span>
+          <span id="q-incidents-expected-hidden" class="hint"></span>
+        </label>
+        <div class="q-table-wrap">
+          <table class="tool-table" id="q-incidents-table">
+            <thead>
+              <tr>
+                <th scope="col">Start</th>
+                <th scope="col">Koniec</th>
+                <th scope="col">Cel</th>
+                <th scope="col">Rodzaj</th>
+                <th scope="col">Szczyt straty</th>
+                <th scope="col">Szczyt p95</th>
+                <th scope="col">Przyczyna zamknięcia</th>
+              </tr>
+            </thead>
+            <tbody id="q-incidents-tbody"></tbody>
+          </table>
+        </div>
+        <p id="q-incidents-empty" class="hint" style="display:none;">Brak incydentów w wybranym zakresie.</p>
+        </div>
+
+        <div class="block" id="compare-block" hidden>
+        <div id="q-compare-wrap" style="display:none;">
+          <h3>Porównanie: urządzenie i ten serwer</h3>
+          <p class="hint q-chart-help">Te same cele i te same przedziały czasu. Straty tylko na urządzeniu wskazują na jego połączenie (np. Wi-Fi) albo system. Straty jednocześnie na urządzeniu i na serwerze wskazują na router albo dostawcę. Zegary nie są korygowane — przesunięcie zegara urządzenia widać obok jego nazwy.</p>
+          <div class="q-compare-controls">
+            <label for="q-compare-device">Urządzenie</label>
+            <select id="q-compare-device" aria-label="Urządzenie do porównania"></select>
+            <label for="q-compare-target">Cel na wykresie</label>
+            <select id="q-compare-target" aria-label="Cel na wykresie porównania"></select>
+            <span id="q-compare-device-info" class="hint"></span>
+          </div>
+          <div class="chart-box chart-box-s"><canvas id="qualityCompareChart"></canvas></div>
+          <div class="q-table-wrap">
+            <table class="tool-table" id="q-compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">Cel</th>
+                  <th scope="col">Utrata serwer</th><th scope="col">Utrata urządzenie</th>
+                  <th scope="col">Ping p50 serwer</th><th scope="col">Ping p50 urządzenie</th>
+                  <th scope="col">Najdłuższa seria strat urządzenia</th>
+                </tr>
+              </thead>
+              <tbody id="q-compare-tbody"></tbody>
+            </table>
+          </div>
+          <p id="q-compare-msg" class="hint"></p>
+        </div>
+        </div>
+      </section>
+
+      <!-- Widok: Prędkość -->
+      <section class="view" id="view-predkosc" aria-label="Prędkość" hidden>
+        <div class="block">
+          <div class="block-head">
+            <h2>Prędkość</h2>
+            <button id="run-speedtest" type="button">Uruchom test</button>
+          </div>
+          <p id="badge-last" class="lead"></p>
+          <dl id="speed-facts" class="facts facts-row"></dl>
+          <div class="chart-box"><canvas id="speedChart"></canvas></div>
+          <div class="legend">
+            <span><i class="q-swatch q-swatch-incident"></i> Awaria</span>
+            <span><i class="q-swatch q-swatch-gap"></i> Test prędkości wyłączony</span>
+          </div>
+        </div>
+
+        <div class="block">
+          <div class="block-head">
+            <h3>Awarie</h3>
+            <label class="check" for="q-hide-expected"><input type="checkbox" id="q-hide-expected" /> Pomiń spodziewane</label>
+          </div>
+          <p class="lead">Łącze było niedostępne <b id="q-incidents">–</b> razy, razem <b id="q-downtime">–</b> (<span id="q-percent">–</span> okresu).</p>
+          <p id="q-expected-hidden-note" class="hint" style="display:none;"></p>
+          <p id="q-outages-error" class="tool-error" style="display:none;" role="alert"></p>
+          <div id="outagesList" class="outages"></div>
+        </div>
+
+        <div class="block">
+          <h3>Test obciążeniowy</h3>
+          <p class="hint">Sprawdza straty i przepustowość do Twojego serwera iperf3. Adres serwera podasz w Ustawieniach, w grupie Prędkość.</p>
+          <button id="q-run-loadtest" type="button">Uruchom test obciążeniowy</button>
+          <span id="q-loadtest-msg" class="cfgmsg"></span>
+        </div>
+      </section>
+
+      <!-- Widok: Narzędzia -->
+      <section class="view" id="view-narzedzia" aria-label="Narzędzia" hidden>
+        <h2>Narzędzia sieciowe</h2>
+        <p class="lead">Jednorazowe sprawdzenia wykonywane z urządzenia, na którym działa ten serwer.</p>
+        <div id="tools-body" class="tools-body"></div>
+      </section>
+
+      <footer class="footer">
+        <span id="range-updated"></span>
+        <span>Wersja <span id="app-version">…</span></span>
+        <a href="/docs">API</a>
+        <a href="https://www.paypal.com/paypalme/kaweckir" rel="noopener" target="_blank">Postaw kawę (PayPal)</a>
+      </footer>
+    </main>
+
+    <p id="s-msg" class="toast" role="status"></p>
+
+    <dialog id="settings-modal" class="modal" aria-labelledby="settings-title">
+      <div class="modal-card settings-card" id="settings-card" data-group="pomiary">
+        <div class="modal-head">
+          <h2 id="settings-title">Ustawienia</h2>
+          <button id="close-settings" class="iconbtn" type="button" aria-label="Zamknij">×</button>
+        </div>
+        <div class="settings-body">
+          <div id="settings-groups" class="settings-groups" role="group" aria-label="Grupy ustawień">
+            <button type="button" data-group="pomiary">Pomiary</button>
+            <button type="button" data-group="predkosc">Prędkość</button>
+            <button type="button" data-group="incydenty">Incydenty</button>
+            <button type="button" data-group="urzadzenia">Urządzenia</button>
+            <button type="button" data-group="dane">Dane</button>
+          </div>
           <div class="settings-sections">
             <!-- Sekcja: Test łączności (ping) -->
-            <div class="settings-section">
+            <div class="settings-section" data-group="pomiary">
               <div class="section-header">
                 <h4>Test łączności (ping)</h4>
                 <label class="toggle-switch">
@@ -100,7 +438,7 @@
             </div>
 
             <!-- Sekcja: Test prędkości -->
-            <div class="settings-section">
+            <div class="settings-section" data-group="predkosc">
               <div class="section-header">
                 <h4>Test prędkości</h4>
                 <label class="toggle-switch">
@@ -148,7 +486,7 @@
             </div>
 
             <!-- Sekcja: Buforowanie zapisu -->
-            <div class="settings-section">
+            <div class="settings-section" data-group="dane">
               <div class="section-header">
                 <h4>Buforowanie zapisu</h4>
               </div>
@@ -161,14 +499,15 @@
                 <label>
                   Bufor pingów (max wpisów)
                   <input id="cfg-ping-buffer-max" type="number" min="1" step="1" />
-                  <span class="hint-inline">flush po przekroczeniu limitu</span>
+                  <span class="hint-inline">zapis także po przekroczeniu tej liczby</span>
                 </label>
               </div>
             </div>
 
-            <div class="settings-section">
+            <!-- Sekcja: Telemetria -->
+            <div class="settings-section" data-group="dane">
               <div class="section-header">
-                <h4>Anonimowa telemetryka</h4>
+                <h4>Anonimowa telemetria</h4>
                 <label class="toggle-switch">
                   <input type="checkbox" id="cfg-telemetry-enabled" checked />
                   <span class="toggle-slider"></span>
@@ -183,8 +522,9 @@
                 </label>
               </div>
             </div>
+
             <!-- Sekcja: Cele pomiarowe (jakość łącza) -->
-            <div class="settings-section" id="q-targets-section">
+            <div class="settings-section" data-group="pomiary" id="q-targets-section">
               <div class="section-header">
                 <h4>Cele pomiarowe</h4>
                 <label class="toggle-switch">
@@ -195,9 +535,9 @@
               </div>
               <div class="settings" style="grid-template-columns: 1fr;">
                 <label>
-                  Adres routera domowego (gateway_host)
+                  Adres routera domowego
                   <input id="q-cfg-gateway-host" type="text" placeholder="192.168.1.1" />
-                  <span class="hint-inline">adres routera domowego — nie zakładaj, że to brama kontenera</span>
+                  <span class="hint-inline">np. 192.168.1.1; bez niego nie da się odróżnić problemu w domu od problemu u operatora</span>
                 </label>
               </div>
               <div class="q-table-wrap">
@@ -243,7 +583,7 @@
             </div>
 
             <!-- Sekcja: Okna serwisowe (spodziewane awarie) -->
-            <div class="settings-section" id="q-expected-windows-section">
+            <div class="settings-section" data-group="incydenty" id="q-expected-windows-section">
               <div class="section-header">
                 <h4>Okna serwisowe</h4>
               </div>
@@ -288,7 +628,7 @@
             </div>
 
             <!-- Sekcja: Progi incydentów i dostępności -->
-            <div class="settings-section">
+            <div class="settings-section" data-group="incydenty">
               <div class="section-header">
                 <h4>Progi incydentów</h4>
               </div>
@@ -352,8 +692,10 @@
             </div>
 
             <!-- Sekcja: Urządzenia (etap 9) -->
-            <div class="settings-section" id="q-devices-section">
-              <h3>Urządzenia wysyłające wyniki</h3>
+            <div class="settings-section" data-group="urzadzenia" id="q-devices-section">
+              <div class="section-header">
+                <h4>Urządzenia wysyłające wyniki</h4>
+              </div>
               <p class="hint">Np. NetLog na Macu. Token jest pokazywany tylko raz — wklej go w ustawieniach NetLoga. Usunięcie urządzenia unieważnia jego token; wysłane wyniki zostają do czasu retencji.</p>
               <div class="q-table-wrap">
                 <table class="tool-table" id="q-devices-table">
@@ -372,7 +714,7 @@
             </div>
 
             <!-- Sekcja: Testy obciążeniowe -->
-            <div class="settings-section" id="q-loadtest-section">
+            <div class="settings-section" data-group="predkosc" id="q-loadtest-section">
               <div class="section-header">
                 <h4>Testy obciążeniowe</h4>
                 <label class="toggle-switch">
@@ -434,7 +776,7 @@
             </div>
 
             <!-- Sekcja: Diagnostyka -->
-            <div class="settings-section" id="q-diagnostics-section">
+            <div class="settings-section" data-group="incydenty" id="q-diagnostics-section">
               <div class="section-header">
                 <h4>Diagnostyka</h4>
                 <label class="toggle-switch">
@@ -474,7 +816,7 @@
             </div>
 
             <!-- Sekcja: Retencja -->
-            <div class="settings-section" id="q-retention-section">
+            <div class="settings-section" data-group="dane" id="q-retention-section">
               <div class="section-header">
                 <h4>Retencja</h4>
               </div>
@@ -508,271 +850,32 @@
               </div>
             </div>
           </div>
-
-          <div class="modal-actions">
-            <button id="cfg-save" type="button">Zapisz</button>
-            <button id="dismiss-settings" class="btn-secondary" type="button">Zamknij</button>
-            <span id="cfg-msg" class="cfgmsg"></span>
-            <a
-              href="https://www.paypal.com/paypalme/kaweckir"
-              rel="noopener"
-              target="_blank"
-              class="paypal-link"
-            >
-              <span>Postaw kawę</span>
-              <img src="https://www.paypalobjects.com/webstatic/mktg/logo/pp_cc_mark_74x46.jpg" alt="PayPal" />
-            </a>
-          </div>
         </div>
-      </dialog>
-
-      <section class="grid">
-        <section class="panel">
-          <h2>Wykres (online + prędkość)</h2>
-          <canvas id="speedChart" height="120"></canvas>
-        </section>
-
-        <section class="panel">
-          <h2>Jakość usługi</h2>
-          <div id="quality" class="quality">
-            <div class="qitem"><span class="qlabel">Awarie</span><span id="q-incidents" class="qvalue">-</span></div>
-            <div class="qitem"><span class="qlabel">Czas awarii</span><span id="q-downtime" class="qvalue">-</span></div>
-            <div class="qitem"><span class="qlabel">% okresu</span><span id="q-percent" class="qvalue">-</span></div>
-          </div>
-          <label class="label-row" for="q-hide-expected">
-            <input type="checkbox" id="q-hide-expected" />
-            <span>Pomiń spodziewane awarie</span>
-          </label>
-          <p id="q-expected-hidden-note" class="hint" style="display:none;"></p>
-          <p id="q-outages-error" class="tool-error" style="display:none;" role="alert"></p>
-          <details class="details">
-            <summary>Lista awarii w zakresie</summary>
-            <div id="outagesList" class="outages"></div>
-          </details>
-        </section>
-      </section>
-
-      <section class="panel" id="stream-panel">
-        <div class="panel-head">
-          <h2>Zacięcia (ciągły strumień)</h2>
-          <label class="toggle-switch">
-            <input type="checkbox" id="s-enabled" />
-            <span class="toggle-slider"></span>
-            <span class="toggle-label">Włączony</span>
-          </label>
+        <div class="modal-actions">
+          <button id="cfg-save" class="btn-primary" type="button">Zapisz</button>
+          <button id="dismiss-settings" type="button">Zamknij</button>
+          <span id="cfg-msg" class="cfgmsg" role="status"></span>
         </div>
-        <p class="hint">
-          Bez przerwy pobiera wideo najniższej jakości z zerowym buforem i wysyła pakiety jak gra. Łapie zacięcia od ok. 0,6 s,
-          których ping co sekundę i test prędkości nie widzą.
-        </p>
-        <p id="s-live" class="q-summary" aria-live="polite">Ładowanie…</p>
-        <p id="s-warnings" class="hint q-hint-warn" style="display:none;"></p>
-        <div class="toolbar">
-          <button id="s-mark" type="button">Teraz się zacięło</button>
-          <label>
-            Przepływność (kb/s)
-            <input id="s-kbps" type="number" min="100" max="20000" step="100" />
-          </label>
-          <span id="s-usage" class="hint"></span>
-          <a id="s-export" class="linkbtn" href="#">CSV: zacięcia</a>
-          <span id="s-msg" class="cfgmsg"></span>
+      </div>
+    </dialog>
+
+    <dialog id="q-incident-drawer" class="modal">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3 id="q-incident-title">Incydent</h3>
+          <button id="q-incident-close" class="iconbtn" type="button" aria-label="Zamknij">×</button>
         </div>
-        <p id="s-summary" class="hint"></p>
-        <div class="table-scroll" style="overflow-x:auto;">
-          <table class="tool-table">
-            <thead>
-              <tr><th>Początek</th><th>Trwało</th><th>Gdzie</th><th>Segment wideo</th><th>Pakiety UDP</th><th>Router</th></tr>
-            </thead>
-            <tbody id="s-events"></tbody>
-          </table>
+        <div id="q-incident-body"></div>
+        <div class="modal-actions">
+          <button id="q-incident-expected-toggle" class="btn-small" type="button">
+            Oznacz jako spodziewany
+          </button>
+          <span id="q-incident-expected-msg" class="hint"></span>
         </div>
-        <div id="s-marks" class="q-annotations-list"></div>
-      </section>
-
-      <section class="panel" id="quality-panel">
-        <div class="panel-head">
-          <h2>Jakość łącza</h2>
-        </div>
-        <p id="q-range-error" class="tool-error" style="display:none;" role="alert"></p>
-
-        <p id="q-summary" class="q-summary" aria-live="polite">Ładowanie danych…</p>
-
-        <details class="q-glossary">
-          <summary>Jak czytać te wykresy i liczby?</summary>
-          <dl>
-            <dt>Ping (RTT)</dt>
-            <dd>Czas, jaki mija między wysłaniem krótkiego „pytania” do serwera a odebraniem odpowiedzi, w milisekundach (ms; 1000 ms = 1 s). Im mniej, tym lepiej. Dla przeglądania stron i filmów liczy się mniej niż ok. 50 ms, dla gier i rozmów wideo — im niżej, tym lepiej.</dd>
-            <dt>Typowy ping (p50)</dt>
-            <dd>Połowa odpowiedzi była szybsza niż ta wartość, połowa wolniejsza — czyli „zwykły” czas odpowiedzi (mediana). Tak działa łącze w większości chwil.</dd>
-            <dt>Wolniejsze odpowiedzi (p95)</dt>
-            <dd>95 na 100 odpowiedzi było szybszych niż ta wartość. Pokazuje, jak łącze działa w tych gorszych chwilach — gdy p95 jest bliskie typowemu pingowi, łącze jest równe i przewidywalne.</dd>
-            <dt>Najgorsze chwile (p99)</dt>
-            <dd>99 na 100 odpowiedzi było szybszych. Wartość mówi o rzadkich, ale zauważalnych „zacięciach” (np. na chwilę zamarznięty film lub rozmowa).</dd>
-            <dt>Rekord (max)</dt>
-            <dd>Najwolniejsza pojedyncza odpowiedź w całym okresie. To jedna próba, więc zwykle jest wielokrotnie większa od reszty i nie powinna niepokoić, jeśli nic poza nią nie odstaje.</dd>
-            <dt>Wahania pingu (jitter)</dt>
-            <dd>O ile średnio różnią się dwie kolejne odpowiedzi. Mała wartość = łącze działa stabilnie; duża = ping „skacze”, co psuje rozmowy wideo i gry nawet przy niskim średnim pingu.</dd>
-            <dt>Utrata pakietów</dt>
-            <dd>Jaka część sprawdzeń nie dostała odpowiedzi w czasie oczekiwania. Poniżej 0,5% to wynik bardzo dobry; powyżej 2% zwykle da się to odczuć (zacinanie, ponowne ładowanie stron). Błędy samego pomiaru nie są wliczane do utraty.</dd>
-            <dt>Najdłuższa przerwa</dt>
-            <dd>Najwięcej sprawdzeń z rzędu, które pozostały bez odpowiedzi. Przy sprawdzaniu raz na sekundę „48” oznacza przerwę rzędu 48 sekund.</dd>
-            <dt>Ocena</dt>
-            <dd>Prosta ocena celu na podstawie utraty pakietów i tego, jak bardzo wolniejsze odpowiedzi odstają od typowych — dla każdego typu pomiaru osobno, bo np. otwarcie strony (HTTPS) z natury trwa dłużej niż ping. Świetnie: utrata poniżej 0,5%, wyniki równe. Dobrze: poniżej 2%, drobne wahania. Słabo: ponad 2% lub duże skoki.</dd>
-            <dt>Cele</dt>
-            <dd>To różne miejsca, do których łącze wysyła sprawdzenia. <b>Router (gateway)</b> to Twoja sieć domowa; <b>Cloudflare, Google, Quad9</b> to internet. Jeśli router odpowiada dobrze, a internet źle — problem leży po stronie dostawcy; jeśli źle odpowiada już router — w sieci domowej (Wi-Fi, kabel, urządzenie).</dd>
-          </dl>
-        </details>
-
-        <div class="q-legend">
-          <span><i class="q-swatch q-swatch-incident"></i> Incydent</span>
-          <span><i class="q-swatch" style="background:rgba(239,68,68,.16);"></i> Incydent spodziewany</span>
-          <span><i class="q-swatch q-swatch-gap"></i> Brak danych (luka)</span>
-          <span><i class="q-swatch q-swatch-loadtest"></i> Test obciążeniowy</span>
-          <span><i class="q-swatch q-swatch-annotation"></i> Zgłoszenie użytkownika</span>
-        </div>
-
-        <div id="q-target-toggles" class="q-target-toggles"></div>
-
-        <h3 class="q-chart-title">Czas odpowiedzi (ping)</h3>
-        <p class="hint q-chart-help">Im niżej, tym lepiej. Linia ciągła to typowy czas odpowiedzi, przerywana — wolniejsze odpowiedzi (95 na 100 było szybszych). Czerwony trójkąt ▲ oznacza wartość większą niż skala wykresu — dokładną liczbę pokaże najechanie myszką.</p>
-        <canvas id="qualityChart" height="110"></canvas>
-
-        <h3 class="q-chart-title">Utrata pakietów</h3>
-        <p class="hint q-chart-help">Słupek pojawia się tylko tam, gdzie część sprawdzeń została bez odpowiedzi. Brak słupków oznacza, że wszystko dotarło.</p>
-        <canvas id="qualityLossChart" height="50"></canvas>
-        <p id="q-chart-caption" class="hint"></p>
-
-        <h3>Statystyki celów</h3>
-        <div class="q-table-wrap">
-          <table class="tool-table" id="q-stats-table">
-            <thead>
-              <tr>
-                <th scope="col" title="Miejsce, do którego wysyłane są sprawdzenia">Cel</th>
-                <th scope="col" title="Rodzaj sprawdzenia: ping (icmp), połączenie (tcp), zapytanie DNS albo otwarcie strony (https)">Metoda</th>
-                <th scope="col" title="Ile sprawdzeń wykonano w wybranym okresie">Próby</th>
-                <th scope="col" title="Sprawdzenia, na które przyszła odpowiedź">Udane</th>
-                <th scope="col" title="Sprawdzenia bez odpowiedzi w czasie oczekiwania — to one liczą się jako utrata">Bez odpowiedzi</th>
-                <th scope="col" title="Pomiar się nie udał (np. brak uprawnień, błąd nazwy) — to nie jest utrata pakietów">Błędy pomiaru</th>
-                <th scope="col" title="Jaka część sprawdzeń nie dostała odpowiedzi. Poniżej 0,5% — bardzo dobrze">Utrata pakietów</th>
-                <th scope="col" title="p50: połowa odpowiedzi była szybsza niż ta wartość (ms)">Typowy ping (p50)</th>
-                <th scope="col" title="p95: 95 na 100 odpowiedzi było szybszych niż ta wartość (ms)">Wolniejsze (p95)</th>
-                <th scope="col" title="p99: 99 na 100 odpowiedzi było szybszych niż ta wartość (ms)">Najgorsze chwile (p99)</th>
-                <th scope="col" title="Najwolniejsza pojedyncza odpowiedź (ms)">Rekord (max)</th>
-                <th scope="col" title="Jitter: o ile średnio różnią się dwie kolejne odpowiedzi (ms). Mało = stabilnie">Wahania (jitter)</th>
-                <th scope="col" title="Najwięcej sprawdzeń z rzędu bez odpowiedzi">Najdłuższa przerwa</th>
-                <th scope="col" title="Prosta ocena na podstawie utraty pakietów i równości odpowiedzi">Ocena</th>
-              </tr>
-            </thead>
-            <tbody id="q-stats-tbody"></tbody>
-            <tfoot>
-              <tr id="q-stats-sum-row"></tr>
-            </tfoot>
-          </table>
-        </div>
-
-        <div id="q-legacy-tcp-wrap" style="display:none;">
-          <h3>Dotychczasowe pomiary TCP (legacy)</h3>
-          <table class="tool-table" id="q-legacy-tcp-table">
-            <thead>
-              <tr><th scope="col">Próby</th><th scope="col">Błędy</th></tr>
-            </thead>
-            <tbody id="q-legacy-tcp-tbody"></tbody>
-          </table>
-        </div>
-
-        <div id="q-compare-wrap" style="display:none;">
-          <h3>Porównanie: urządzenie i ten serwer</h3>
-          <p class="hint q-chart-help">Te same cele i te same przedziały czasu. Straty tylko na urządzeniu wskazują na jego połączenie (np. Wi-Fi) albo system. Straty jednocześnie na urządzeniu i na serwerze wskazują na router albo dostawcę. Zegary nie są korygowane — przesunięcie zegara urządzenia widać obok jego nazwy.</p>
-          <div class="q-compare-controls">
-            <label for="q-compare-device">Urządzenie</label>
-            <select id="q-compare-device" aria-label="Urządzenie do porównania"></select>
-            <label for="q-compare-target">Cel na wykresie</label>
-            <select id="q-compare-target" aria-label="Cel na wykresie porównania"></select>
-            <span id="q-compare-device-info" class="hint"></span>
-          </div>
-          <canvas id="qualityCompareChart" height="60"></canvas>
-          <div class="q-table-wrap">
-            <table class="tool-table" id="q-compare-table">
-              <thead>
-                <tr>
-                  <th scope="col">Cel</th>
-                  <th scope="col">Utrata serwer</th><th scope="col">Utrata urządzenie</th>
-                  <th scope="col">Ping p50 serwer</th><th scope="col">Ping p50 urządzenie</th>
-                  <th scope="col">Najdłuższa seria strat urządzenia</th>
-                </tr>
-              </thead>
-              <tbody id="q-compare-tbody"></tbody>
-            </table>
-          </div>
-          <p id="q-compare-msg" class="hint"></p>
-        </div>
-
-        <h3>Incydenty</h3>
-        <label class="label-row" for="q-incidents-hide-expected">
-          <input type="checkbox" id="q-incidents-hide-expected" />
-          <span>Pomiń spodziewane incydenty</span>
-          <span id="q-incidents-expected-hidden" class="hint"></span>
-        </label>
-        <div class="q-table-wrap">
-          <table class="tool-table" id="q-incidents-table">
-            <thead>
-              <tr>
-                <th scope="col">Start</th>
-                <th scope="col">Koniec</th>
-                <th scope="col">Cel</th>
-                <th scope="col">Rodzaj</th>
-                <th scope="col">Szczyt straty</th>
-                <th scope="col">Szczyt p95</th>
-                <th scope="col">Przyczyna zamknięcia</th>
-              </tr>
-            </thead>
-            <tbody id="q-incidents-tbody"></tbody>
-          </table>
-        </div>
-        <p id="q-incidents-empty" class="hint" style="display:none;">Brak incydentów w wybranym zakresie.</p>
-
-        <dialog id="q-incident-drawer" class="modal">
-          <div class="modal-card">
-            <div class="modal-head">
-              <h3 id="q-incident-title">Incydent</h3>
-              <button id="q-incident-close" class="iconbtn" type="button" aria-label="Zamknij">×</button>
-            </div>
-            <div id="q-incident-body"></div>
-            <div class="modal-actions">
-              <button id="q-incident-expected-toggle" class="btn-small" type="button">
-                Oznacz jako spodziewany
-              </button>
-              <span id="q-incident-expected-msg" class="hint"></span>
-            </div>
-            <form id="q-incident-annotation-form" class="q-annotation-form">
-              <label>
-                Etykieta
-                <select id="q-incident-annotation-label">
-                  <option value="zacięcie TV">zacięcie TV</option>
-                  <option value="zerwane połączenie wideo">zerwane połączenie wideo</option>
-                  <option value="wolne strony">wolne strony</option>
-                  <option value="inne">inne</option>
-                </select>
-              </label>
-              <label>
-                Notatka
-                <input id="q-incident-annotation-note" type="text" placeholder="opcjonalny opis" />
-              </label>
-              <button type="submit">Dodaj objaw</button>
-              <span id="q-incident-annotation-msg" class="cfgmsg"></span>
-            </form>
-          </div>
-        </dialog>
-
-        <h3>Adnotacje</h3>
-        <form id="q-annotation-form" class="q-annotation-form">
-          <label>
-            Data i czas
-            <input id="q-annotation-at" type="text" placeholder="2026-01-28 20:00:00" />
-          </label>
+        <form id="q-incident-annotation-form" class="q-annotation-form">
           <label>
             Etykieta
-            <select id="q-annotation-label">
+            <select id="q-incident-annotation-label">
               <option value="zacięcie TV">zacięcie TV</option>
               <option value="zerwane połączenie wideo">zerwane połączenie wideo</option>
               <option value="wolne strony">wolne strony</option>
@@ -781,41 +884,12 @@
           </label>
           <label>
             Notatka
-            <input id="q-annotation-note" type="text" placeholder="opcjonalny opis" />
+            <input id="q-incident-annotation-note" type="text" placeholder="opcjonalny opis" />
           </label>
-          <button type="submit">Dodaj zgłoszenie</button>
-          <span id="q-annotation-msg" class="cfgmsg"></span>
+          <button type="submit">Dodaj objaw</button>
+          <span id="q-incident-annotation-msg" class="cfgmsg"></span>
         </form>
-        <div id="q-annotations-list" class="q-annotations-list"></div>
-
-        <div class="toolbar" id="q-export-toolbar">
-          <a id="q-export-report" class="linkbtn" href="#" target="_blank" rel="noopener">Raport HTML</a>
-          <a id="q-export-probes" class="linkbtn" href="#">CSV: pomiary</a>
-          <a id="q-export-incidents" class="linkbtn" href="#">CSV: incydenty</a>
-          <a id="q-export-aggregates" class="linkbtn" href="#">CSV: agregaty (1h)</a>
-          <a id="q-export-loadtests" class="linkbtn" href="#">CSV: testy obciążeniowe</a>
-          <button id="q-run-loadtest" type="button" class="btn-secondary">Uruchom test obciążeniowy</button>
-          <span id="q-loadtest-msg" class="cfgmsg"></span>
-        </div>
-      </section>
-
-      <section class="panel tools-section" id="tools-section">
-        <div class="tools-header" id="tools-header">
-          <h2>Narzędzia sieciowe</h2>
-          <button id="tools-toggle" class="iconbtn" type="button" aria-label="Rozwiń/Zwiń">&#9660;</button>
-        </div>
-        <div id="tools-body" class="tools-body" style="display:none;"></div>
-      </section>
-
-      <footer class="footer">
-        <span>API: <code>/api/status</code>, <code>/api/speed</code>, <code>/api/report/quality</code></span>
-        <span class="footer-right">Wersja: <code id="app-version">...</code></span>
-      </footer>
-    </main>
-
-    <script defer src="/static/app.js"></script>
-    <script defer src="/static/quality.js"></script>
-    <script defer src="/static/devices.js"></script>
-    <script defer src="/static/stream.js"></script>
+      </div>
+    </dialog>
   </body>
 </html>

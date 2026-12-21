@@ -23,4 +23,4 @@ def test_every_id_devices_js_looks_up_exists():
 
 
 def test_app_js_refreshes_devices_with_quality():
-    assert APP_JS.count("Devices.refresh(params)") == APP_JS.count("Quality.refresh(params)") == 2
+    assert "[Quality.refresh(params), Devices.refresh(params)]" in APP_JS

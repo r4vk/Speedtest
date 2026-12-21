@@ -11,6 +11,7 @@ Aplikacja do monitoringu jakości łącza internetowego z interfejsem webowym.
 - Raport jakości usługi (awarie + czas niedostępności)
 - Powiadomienia email (SMTP) o awariach i przywróceniu łączności
 - Interfejs webowy (bez logowania)
+- Panel z pięcioma widokami: Przegląd (co i kiedy zawodzi, w jednym zdaniu), Zacięcia, Łącze, Prędkość, Narzędzia; działa bez internetu
 - Ciągły strumień wideo bez bufora i pakiety jak w grze: łapie zacięcia od ok. 0,6 s (domyślnie wyłączone, [opis](tools/streamwatch/README.md))
 
 ## Obrazy Docker

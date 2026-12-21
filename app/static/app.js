@@ -1,49 +1,136 @@
 function qs(id) { return document.getElementById(id); }
 
-function paramsFromInputs() {
-  const from = qs("from").value.trim();
-  const to = qs("to").value.trim();
-  const params = new URLSearchParams();
-  if (from) params.set("from", from);
-  if (to) params.set("to", to);
-  return params;
+// ---------------------------------------------------------------------------
+// wspólne helpery (używane też przez quality.js, devices.js, stream.js, overview.js)
+// ---------------------------------------------------------------------------
+
+//: Miejsca, w których powstają zacięcia (`streamwatch.CAUSES`), zawsze w tych samych kolorach.
+const CAUSE_COLORS = {
+  "za routerem": "#ff7a66",
+  "Wi-Fi/LAN": "#f2b441",
+  "tylko strumień": "#b79cf2",
+};
+
+function causeColor(cause) {
+  return CAUSE_COLORS[cause] || "#9db2bc";
 }
 
-function initDatePickers() {
-  if (typeof flatpickr !== "function") return;
-  const common = {
+/**
+ * Chwila z API po ludzku: „dziś 20:14:03”, „wczoraj 7:02:11”, „18.12, 20:14:03”.
+ *
+ * Bierze zegar zapisany w tekście (czas serwera), nie przelicza na strefę przeglądarki.
+ */
+function fmtWhen(iso, now = new Date()) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(:\d{2})?/.exec(iso || "");
+  if (!m) return iso || "–";
+  const time = `${Number(m[4])}:${m[5]}${m[6] || ""}`;
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const days = Math.round((today - Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) / 86400e3);
+  if (days === 0) return `dziś ${time}`;
+  if (days === 1) return `wczoraj ${time}`;
+  const year = Number(m[1]) === now.getFullYear() ? "" : `.${m[1]}`;
+  return `${Number(m[3])}.${m[2]}${year}, ${time}`;
+}
+
+/** Co pomiar widział w chwili zgłoszenia; „nie mierzono” to nie to samo co „nic nie było”. */
+function markVerdict(mark) {
+  if (mark.cause) return `pomiar też widział zacięcie (${mark.cause})`;
+  if (mark.measured) return "pomiar z tego serwera nic nie widział, więc szukaj w Wi-Fi albo urządzeniu";
+  return "ciągły pomiar wtedy nie działał";
+}
+
+async function fetchJsonOrThrow(url) {
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(await apiErrorText(resp));
+  return resp.json();
+}
+
+let toastTimer;
+function toast(text, ok) {
+  const el = qs("s-msg");
+  el.textContent = text;
+  el.classList.toggle("bad", !ok);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.textContent = ""; }, 5000);
+}
+
+function datePicker(input) {
+  if (typeof flatpickr !== "function" || !input) return;
+  flatpickr(input, {
     enableTime: true,
     time_24hr: true,
     enableSeconds: true,
     allowInput: true,
     dateFormat: "Y-m-d H:i:S",
-  };
-  flatpickr(qs("from"), {
-    ...common,
-  });
-  flatpickr(qs("to"), {
-    ...common,
+    locale: flatpickr.l10ns?.pl || "default",
   });
 }
 
-function setDefaultDateRange() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  qs("from").value = `${y}-${m}-${d} 00:00:00`;
-  qs("to").value = `${y}-${m}-${d} 23:59:59`;
+function setChartDefaults() {
+  if (typeof Chart === "undefined") return;
+  const d = Chart.defaults;
+  d.font.family = getComputedStyle(document.body).fontFamily;
+  d.font.size = 13;
+  d.color = "#9db2bc";
+  d.borderColor = "rgba(157,178,188,.14)";
+  d.maintainAspectRatio = false;
+  d.animation = false;
+  const time = d.scales.time.time;
+  time.displayFormats = {
+    millisecond: "HH:mm:ss", second: "HH:mm:ss", minute: "HH:mm", hour: "HH:mm",
+    day: "d.MM", week: "d.MM", month: "MM.yyyy", quarter: "MM.yyyy", year: "yyyy",
+  };
+  time.tooltipFormat = "d.MM.yyyy, HH:mm:ss";
+}
+
+// ---------------------------------------------------------------------------
+// okres
+// ---------------------------------------------------------------------------
+
+const RANGE_HOURS = ["1", "24", "168", "720"];
+let currentRange = "24"; // godziny wstecz od teraz albo "custom"
+
+/** Parametry `from`/`to` dla API; puste znaczy ostatnie 24 h. */
+function paramsFromInputs() {
+  const params = new URLSearchParams();
+  if (currentRange === "custom") {
+    const from = qs("from").value.trim();
+    const to = qs("to").value.trim();
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+  } else if (currentRange !== "24") {
+    params.set("from", new Date(Date.now() - Number(currentRange) * 3600e3).toISOString());
+  }
+  return params;
+}
+
+function setRange(range, load = true) {
+  currentRange = RANGE_HOURS.includes(range) || range === "custom" ? range : "24";
+  for (const btn of qs("range-presets").children) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.range === currentRange));
+  }
+  qs("range-custom").hidden = currentRange !== "custom";
+  // Własnego okresu nie zapamiętujemy: następnego dnia byłby myląco stary.
+  if (currentRange !== "custom") localStorage.setItem("range", currentRange);
+  refreshExports();
+  if (load && currentRange !== "custom") refreshView(true);
+}
+
+/** Otwarty koniec okresu znaczy, że dane mają nadążać za zegarem. */
+function followsNow() {
+  return currentRange !== "custom" || !qs("to").value.trim();
+}
+
+/** Dłuższe okresy czytają dużo surowych danych, a przez minutę i tak się nie zmieniają. */
+function autoRefreshMs() {
+  return currentRange === "1" || currentRange === "24" ? 60_000 : 600_000;
 }
 
 async function loadVersion() {
   try {
-    const resp = await fetch("/api/version");
-    const data = await resp.json();
-    const el = qs("app-version");
-    if (el) el.textContent = data.version ?? "dev";
+    qs("app-version").textContent = (await fetchJsonOrThrow("/api/version")).version ?? "dev";
   } catch {
-    const el = qs("app-version");
-    if (el) el.textContent = "dev";
+    qs("app-version").textContent = "dev";
   }
 }
 
@@ -52,21 +139,16 @@ function formatSeconds(sec) {
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   const r = s % 60;
-  if (h > 0) return `${h}h ${m}m ${r}s`;
-  if (m > 0) return `${m}m ${r}s`;
-  return `${r}s`;
+  if (h > 0) return `${h} h ${m} min`;
+  if (m > 0) return `${m} min ${r} s`;
+  return `${r} s`;
 }
 
 let speedChart;
-let currentAvgMbps = 0;
 let lastLoadedConfig = null;
 let lastIsUp = null;
 let lastSpeedTestId = null;
 let lastSpeedtestRunning = null;
-let timeSeriesRefreshInFlight = null;
-let lastTimeSeriesRefreshAtMs = 0;
-const AUTO_SERIES_REFRESH_MS = 30_000;
-const ONLINE_Y = 0.8; // Scale online status to avoid overlapping with speed line
 let cfgDirty = false;
 
 // Schedule data
@@ -270,7 +352,7 @@ function addSchedule(type) {
 function setCfgMsg(text, ok, holdMs) {
   const el = qs("cfg-msg");
   el.textContent = text;
-  el.style.color = ok ? "rgba(34,197,94,.95)" : "rgba(239,68,68,.95)";
+  el.style.color = ok ? "var(--good)" : "var(--bad)";
   setTimeout(() => { el.textContent = ""; el.style.color = ""; }, holdMs ?? 3500);
 }
 
@@ -367,11 +449,17 @@ async function saveConfig() {
     telemetry_enabled: qs("cfg-telemetry-enabled").checked,
   };
   if (typeof Quality !== "undefined") Object.assign(payload, Quality.configPayload());
-  const resp = await fetch("/api/config", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  let resp;
+  try {
+    resp = await fetch("/api/config", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch (e) {
+    setCfgMsg(`Nie zapisano, panel nie odpowiada: ${e.message}`, false, 20000);
+    return;
+  }
   if (!resp.ok) {
     const text = await resp.text();
     setCfgMsg(formatConfigError(resp.status, text, configFieldLabel), false, 20000);
@@ -391,19 +479,6 @@ async function saveConfig() {
     fetch("/api/speedtest/run", { method: "POST" }).catch(() => {});
   }
   await refreshAll();
-}
-
-function formatLastTestTime(isoStr) {
-  if (!isoStr) return null;
-  const s = String(isoStr).replace("T", " ");
-  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2}:\d{2})/.exec(s);
-  if (!m) return s;
-  const [, yy, mo, dd, time] = m;
-  const now = new Date();
-  const isToday = now.getFullYear() === Number(yy) &&
-                  (now.getMonth() + 1) === Number(mo) &&
-                  now.getDate() === Number(dd);
-  return isToday ? time : `${mo}-${dd} ${time}`;
 }
 
 function parseIsoToMs(iso) {
@@ -428,530 +503,139 @@ function parseIsoToMs(iso) {
   return Number.isFinite(ms) ? ms : null;
 }
 
-function isOnlineAt(outageIntervals, tMs) {
-  if (tMs == null) return null;
-  for (const it of outageIntervals) {
-    if (tMs >= it.startMs && tMs <= it.endMs) return 0;
-  }
-  return 1;
-}
-
-function normalizeIsoKey(iso) {
-  // Normalize ISO string to consistent format for Map keys: "YYYY-MM-DD HH:MM:SS"
-  if (!iso) return null;
-  const s = String(iso).trim().replace("T", " ");
-  // Remove any timezone suffix and keep only date/time part
-  const m = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/.exec(s);
-  return m ? m[1] : s;
-}
-
-function uniqueSortedIso(values) {
-  const map = new Map();
-  for (const v of values) {
-    if (!v) continue;
-    const ms = parseIsoToMs(v);
-    if (ms == null) continue;
-    const key = normalizeIsoKey(v);
-    if (!key) continue;
-    // Store normalized key with ms for sorting, keep original for display
-    if (!map.has(key)) {
-      map.set(key, { ms, display: v });
-    }
-  }
-  return [...map.entries()]
-    .sort((a, b) => a[1].ms - b[1].ms)
-    .map(([key]) => key);
-}
-
 async function loadStatus() {
-  const resp = await fetch("/api/status");
-  const data = await resp.json();
-
-  const badgeOnline = qs("badge-online");
-  const badgeLast = qs("badge-last");
-
-  const isUp = data.connectivity?.is_up === 1;
-  const lastSpeedId = (typeof data.last_speed_test?.id === "number") ? data.last_speed_test.id : null;
-  badgeOnline.textContent = isUp ? "Online" : "Offline";
-  badgeOnline.className = `badge ${isUp ? "badge-ok" : "badge-bad"}`;
-
-  // Last successful test time (top-right field) — always update regardless of badge logic
-  const lastOkTimeEl = qs("last-ok-time");
-  if (lastOkTimeEl) {
-    const okAt = data.last_speed_test_ok?.started_at;
-    if (okAt) {
-      lastOkTimeEl.textContent = `Ostatni udany test: ${formatLastTestTime(okAt)}`;
-      lastOkTimeEl.style.display = "";
-    } else {
-      lastOkTimeEl.textContent = "";
-      lastOkTimeEl.style.display = "none";
-    }
+  const badge = qs("badge-online");
+  let data;
+  try {
+    data = await fetchJsonOrThrow("/api/status");
+  } catch {
+    badge.textContent = "Panel nie odpowiada";
+    badge.className = "badge badge-bad";
+    return;
   }
 
-  // Manual run button state — respects configured interval as cooldown
-  const runBtn = qs("run-speedtest");
-  if (runBtn) {
-    const interval = data.config?.speedtest_interval_seconds || 900;
-    const lastMs = parseIsoToMs(data.last_speed_test?.started_at);
-    const elapsedSeconds = lastMs ? (Date.now() - lastMs) / 1000 : Infinity;
-    const remainingSeconds = Math.ceil(interval - elapsedSeconds);
+  const isUp = data.connectivity ? data.connectivity.is_up === 1 : null;
+  badge.textContent = isUp === null ? "Brak danych" : isUp ? "Online" : "Offline";
+  badge.className = `badge ${isUp === null ? "badge-gray" : isUp ? "badge-ok" : "badge-bad"}`;
 
-    if (data.speedtest_running) {
-      runBtn.disabled = true;
-      runBtn.textContent = "Trwa pomiar…";
-    } else if (remainingSeconds > 0 && lastMs != null) {
-      runBtn.disabled = true;
-      runBtn.textContent = `Uruchom test (za ${formatSeconds(remainingSeconds)})`;
-    } else {
-      runBtn.disabled = false;
-      runBtn.textContent = "Uruchom test";
-    }
-  }
+  const running = Boolean(data.speedtest_running);
+  renderRunButton(data, running);
+  qs("badge-last").textContent = running ? "Trwa pomiar prędkości…" : lastTestText(data);
 
-  if (data.speedtest_running) {
-    badgeLast.style.display = "";
-    badgeLast.textContent = "Trwa pomiar prędkości…";
-    badgeLast.className = "badge badge-gray";
-  } else {
-    const last = data.last_speed_test || null;
-    const ok = data.last_speed_test_ok || null;
-
-    const formatOk = (it) => {
-      const dl = (it.mbps ?? 0);
-      const ul = it.upload_mbps;
-      const ping = it.ping_ms;
-      const mode = it.speedtest_mode || data.config?.speedtest_mode || "";
-      const parts = [`${dl.toFixed(1)}↓ Mbps`];
-      if (typeof ul === "number" && Number.isFinite(ul) && ul > 0) parts.push(`${ul.toFixed(1)}↑ Mbps`);
-      if (typeof ping === "number" && Number.isFinite(ping) && ping > 0) parts.push(`ping ${ping.toFixed(0)} ms`);
-      const srv = it.server_name;
-      const cc = it.server_country;
-      if (srv) parts.push(`serwer: ${srv}${cc ? " (" + cc + ")" : ""}`);
-      if (mode && mode !== "url") parts.push(`tryb: ${mode}`);
-      return parts.join(" · ");
-    };
-
-    if (last?.started_at && last.error) {
-      // pokaż, że test się odbył, ale bez szczegółów błędu
-      const time = String(last.started_at).replace("T", " ");
-      if (ok?.started_at) {
-        badgeLast.textContent = `Ostatni test: ${time} (nieudany) · Ostatni udany: ${formatOk(ok)}`;
-      } else {
-        badgeLast.textContent = `Ostatni test: ${time} (nieudany)`;
-      }
-      badgeLast.className = "badge badge-gray";
-      badgeLast.style.display = "";
-    } else if (ok?.started_at) {
-      badgeLast.textContent = `Ostatni udany test: ${formatOk(ok)}`;
-      badgeLast.className = "badge badge-ok";
-      badgeLast.style.display = "";
-    } else {
-      badgeLast.textContent = "";
-      badgeLast.style.display = "none";
-    }
-  }
-
-  const speedtestRunning = Boolean(data.speedtest_running);
-  const connectivityChanged = (lastIsUp !== null) && (isUp !== lastIsUp);
-  const speedTestChanged = (lastSpeedTestId !== null) && (lastSpeedId !== null) && (lastSpeedId !== lastSpeedTestId);
-  const speedtestRunningChanged = (lastSpeedtestRunning !== null) && (speedtestRunning !== lastSpeedtestRunning);
+  const speedId = data.last_speed_test?.id ?? null;
+  const changed =
+    (lastIsUp !== null && isUp !== lastIsUp) ||
+    (lastSpeedTestId !== null && speedId !== lastSpeedTestId) ||
+    (lastSpeedtestRunning !== null && running !== lastSpeedtestRunning);
   lastIsUp = isUp;
-  lastSpeedTestId = lastSpeedId;
-  lastSpeedtestRunning = speedtestRunning;
-
-  const followNow = !qs("to").value.trim();
-  const dueToTime = followNow && lastTimeSeriesRefreshAtMs && (Date.now() - lastTimeSeriesRefreshAtMs > AUTO_SERIES_REFRESH_MS);
-  if (connectivityChanged || speedTestChanged || speedtestRunningChanged || dueToTime) {
-    scheduleTimeSeriesRefresh();
-  }
+  lastSpeedTestId = speedId;
+  lastSpeedtestRunning = running;
+  if (changed || (followsNow() && Date.now() - lastRefreshAt > autoRefreshMs())) await refreshView(true);
 }
 
-function buildOnlineDataPoints(outageIntervals, rangeFromMs, rangeToMs) {
-  // Generate online status data points with proper time-based representation.
-  // For each outage, we create 4 points: before-start (online), at-start (offline),
-  // at-end (offline), after-end (online).
-  // This ensures the offline period is accurately represented in time.
-  const points = [];
-
-  // Sort outages by start time
-  const sorted = [...outageIntervals].sort((a, b) => a.startMs - b.startMs);
-
-  if (sorted.length === 0) {
-    // No outages - just show online for entire range
-    points.push({ x: rangeFromMs, y: ONLINE_Y });
-    points.push({ x: rangeToMs, y: ONLINE_Y });
-    return points;
-  }
-
-  // Start with online at range beginning (if before first outage)
-  if (sorted[0].startMs > rangeFromMs) {
-    points.push({ x: rangeFromMs, y: ONLINE_Y });
-  }
-
-  for (let i = 0; i < sorted.length; i++) {
-    const outage = sorted[i];
-    const startMs = Math.max(outage.startMs, rangeFromMs);
-    const endMs = Math.min(outage.endMs, rangeToMs);
-
-    // Point just before outage (online) - only if there's a gap
-    if (startMs > rangeFromMs && (points.length === 0 || points[points.length - 1].x < startMs - 1)) {
-      points.push({ x: startMs - 1, y: ONLINE_Y });
-    }
-
-    // Outage start (transition to offline)
-    points.push({ x: startMs, y: 0 });
-
-    // Outage end (still offline)
-    points.push({ x: endMs, y: 0 });
-
-    // Point just after outage (back online)
-    if (endMs < rangeToMs) {
-      points.push({ x: endMs + 1, y: ONLINE_Y });
-    }
-  }
-
-  // End with online at range end (if after last outage)
-  const lastOutageEnd = sorted[sorted.length - 1].endMs;
-  if (lastOutageEnd < rangeToMs && (points.length === 0 || points[points.length - 1].x < rangeToMs)) {
-    points.push({ x: rangeToMs, y: ONLINE_Y });
-  }
-
-  return points;
+/** Ręczny test ma ten sam odstęp co automatyczny, więc przycisk mówi, ile zostało. */
+function renderRunButton(data, running) {
+  const btn = qs("run-speedtest");
+  const interval = data.config?.speedtest_interval_seconds || 900;
+  const lastMs = parseIsoToMs(data.last_speed_test?.started_at);
+  const left = lastMs ? Math.ceil(interval - (parseIsoToMs(data.now) - lastMs) / 1000) : 0;
+  btn.disabled = running || left > 0;
+  btn.textContent = running ? "Trwa pomiar…" : left > 0 ? `Następny test możliwy za ${formatSeconds(left)}` : "Uruchom test";
 }
 
-function buildBlockedDataPoints(blockedIntervals, rangeFromMs, rangeToMs, speedDataPoints) {
-  // Generate blocked periods data points as a dashed line connecting
-  // the last speed test before the blocked period to the first speed test after.
-  // speedDataPoints must be sorted by x (timestamp).
-  const points = [];
-
-  if (!blockedIntervals || blockedIntervals.length === 0) {
-    return points;
+function lastTestText(data) {
+  const ok = data.last_speed_test_ok;
+  const last = data.last_speed_test;
+  if (!last) return "Nie było jeszcze testu prędkości.";
+  const parts = [];
+  if (last.error) parts.push(`Ostatni test (${fmtWhen(last.started_at)}) się nie udał.`);
+  if (ok) {
+    const nums = [`pobieranie ${ok.mbps.toFixed(1)} Mb/s`];
+    if (ok.upload_mbps > 0) nums.push(`wysyłanie ${ok.upload_mbps.toFixed(1)} Mb/s`);
+    if (ok.ping_ms > 0) nums.push(`ping ${ok.ping_ms.toFixed(0)} ms`);
+    if (ok.server_name) nums.push(`serwer ${ok.server_name}`);
+    parts.push(`Ostatni udany test ${fmtWhen(ok.started_at)}: ${nums.join(", ")}.`);
   }
-
-  const sorted = [...blockedIntervals].sort((a, b) => a.startMs - b.startMs);
-  const speeds = speedDataPoints || [];
-
-  for (const block of sorted) {
-    const startMs = Math.max(block.startMs, rangeFromMs);
-    const endMs = Math.min(block.endMs, rangeToMs);
-
-    if (startMs >= endMs) continue;
-
-    // Find last speed data point before (or at) the block start
-    let lastBefore = null;
-    for (let i = speeds.length - 1; i >= 0; i--) {
-      if (speeds[i].x <= startMs) {
-        lastBefore = speeds[i];
-        break;
-      }
-    }
-
-    // Find first speed data point after (or at) the block end
-    let firstAfter = null;
-    for (let i = 0; i < speeds.length; i++) {
-      if (speeds[i].x >= endMs) {
-        firstAfter = speeds[i];
-        break;
-      }
-    }
-
-    // Build segment: from last test before → to first test after
-    // If there is no data point after the block (e.g. block extends to "now"),
-    // keep the dashed line horizontal using the last known speed.
-    const fallbackY = (lastBefore?.y ?? firstAfter?.y ?? 0.4);
-    const segStart = lastBefore ? { x: lastBefore.x, y: lastBefore.y } : { x: startMs, y: fallbackY };
-    const segEnd = firstAfter ? { x: firstAfter.x, y: firstAfter.y } : { x: endMs, y: fallbackY };
-
-    // Add null gap between segments
-    if (points.length > 0) {
-      points.push({ x: segStart.x - 1, y: null });
-    }
-    points.push(segStart);
-    points.push(segEnd);
-    points.push({ x: segEnd.x + 1, y: null });
-  }
-
-  return points;
+  return parts.join(" ");
 }
 
+/** Mediana, najniższa i najwyższa wartość; `null` bez danych. */
+function speedSummary(values) {
+  const v = values.filter((x) => Number.isFinite(x) && x > 0).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const mid = v.length >> 1;
+  return { median: v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2, min: v[0], max: v[v.length - 1] };
+}
+
+function renderSpeedFacts(items) {
+  const rows = [];
+  for (const [name, key] of [["Pobieranie", "mbps"], ["Wysyłanie", "upload_mbps"]]) {
+    const s = speedSummary(items.filter((i) => !i.error).map((i) => i[key]));
+    if (s) rows.push([name, `zwykle ${s.median.toFixed(0)}, od ${s.min.toFixed(0)} do ${s.max.toFixed(0)} Mb/s`]);
+  }
+  const failed = items.filter((i) => i.error).length;
+  rows.push(["Testy", failed ? `${items.length}, w tym nieudane: ${failed}` : String(items.length)]);
+  qs("speed-facts").innerHTML = rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
+}
+
+let speedSeq = 0;
 async function loadChart() {
-  const params = paramsFromInputs();
-  const [speedResp, outagesResp, blockedPingResp, blockedSpeedResp] = await Promise.all([
-    fetch(`/api/speed?${params.toString()}`),
-    fetch(`/api/outages?${params.toString()}`),
-    fetch(`/api/blocked-periods?${params.toString()}&test_type=ping`),
-    fetch(`/api/blocked-periods?${params.toString()}&test_type=speed`),
+  const seq = ++speedSeq;
+  const q = paramsFromInputs().toString();
+  const [speed, outages, blocked] = await Promise.all([
+    fetchJsonOrThrow(`/api/speed?${q}`),
+    fetchJsonOrThrow(`/api/outages?${q}`),
+    fetchJsonOrThrow(`/api/blocked-periods?${q}&test_type=speed`),
   ]);
-  const speedData = await speedResp.json();
-  const outagesData = await outagesResp.json();
-  const blockedPingData = await blockedPingResp.json();
-  const blockedSpeedData = await blockedSpeedResp.json();
-  const items = speedData.items || [];
-  const outages = outagesData.items || [];
-  const blockedPing = blockedPingData.items || [];
-  const blockedSpeed = blockedSpeedData.items || [];
+  if (seq !== speedSeq) return;
+  const items = speed.items || [];
+  renderSpeedFacts(items);
+  if (typeof Chart === "undefined") return;
 
-  const rangeFrom = speedData?.range?.from || outagesData?.range?.from || null;
-  const rangeTo = speedData?.range?.to || outagesData?.range?.to || null;
-  const rangeFromMs = parseIsoToMs(rangeFrom);
-  const rangeToMs = parseIsoToMs(rangeTo);
-
-  const outageIntervals = outages
-    .map(o => ({ startMs: parseIsoToMs(o.started_at), endMs: parseIsoToMs(o.ended_at) }))
-    .filter(o => o.startMs != null && o.endMs != null);
-
-  const blockedPingIntervals = blockedPing
-    .map(b => ({ startMs: parseIsoToMs(b.started_at), endMs: parseIsoToMs(b.ended_at) }))
-    .filter(b => b.startMs != null && b.endMs != null);
-
-  const blockedSpeedIntervals = blockedSpeed
-    .map(b => ({ startMs: parseIsoToMs(b.started_at), endMs: parseIsoToMs(b.ended_at) }))
-    .filter(b => b.startMs != null && b.endMs != null);
-
-  const okSpeeds = items.filter(i => !i.error && typeof i.mbps === "number" && i.mbps > 0).map(i => i.mbps);
-  const avgMbps = okSpeeds.length ? (okSpeeds.reduce((a, b) => a + b, 0) / okSpeeds.length) : 0;
-  currentAvgMbps = avgMbps;
-
-  // Build speed data points with timestamps
-  const speedDataPoints = items
-    .filter(it => !it.error && typeof it.mbps === "number" && it.mbps > 0 && avgMbps > 0)
-    .map(it => {
-      const tMs = parseIsoToMs(it.started_at);
-      return {
-        x: tMs,
-        y: it.mbps / avgMbps,
-        mbps: it.mbps,
-      };
-    })
-    .filter(p => p.x != null)
-    .sort((a, b) => a.x - b.x);
-
-  // Build online status data points (time-accurate)
-  const onlineDataPoints = buildOnlineDataPoints(outageIntervals, rangeFromMs, rangeToMs);
-
-  // Build blocked periods data points (pass speed data so the line connects between tests)
-  const blockedPingPoints = buildBlockedDataPoints(blockedPingIntervals, rangeFromMs, rangeToMs, speedDataPoints);
-  const blockedSpeedPoints = buildBlockedDataPoints(blockedSpeedIntervals, rangeFromMs, rangeToMs, speedDataPoints);
-
-  // Insert null gaps into speed data where speedtest was blocked,
-  // so the purple line breaks and doesn't overlap the red dashed line.
-  if (blockedSpeedIntervals.length > 0) {
-    const sortedBlocked = [...blockedSpeedIntervals].sort((a, b) => a.startMs - b.startMs);
-    for (let bi = sortedBlocked.length - 1; bi >= 0; bi--) {
-      const bStart = Math.max(sortedBlocked[bi].startMs, rangeFromMs);
-      const bEnd = Math.min(sortedBlocked[bi].endMs, rangeToMs);
-      if (bStart >= bEnd) continue;
-
-      // Find insert position: after the last point <= bStart
-      let insertIdx = speedDataPoints.length;
-      for (let i = 0; i < speedDataPoints.length; i++) {
-        if (speedDataPoints[i].x > bStart) {
-          insertIdx = i;
-          break;
-        }
-      }
-      // Insert null to break the line
-      speedDataPoints.splice(insertIdx, 0, { x: bStart + 1, y: null });
-    }
-  }
-
-  const ctx = qs("speedChart").getContext("2d");
-  const maxRel = Math.max(
-    1.2,
-    ...speedDataPoints.map(p => p.y).filter(v => Number.isFinite(v)),
-    ...onlineDataPoints.map(p => p.y).filter(v => Number.isFinite(v)),
-  );
-  const relMax = Math.max(1.2, maxRel * 1.15);
-  const legendTextColor = (getComputedStyle(document.documentElement).getPropertyValue("--text") || "").trim() || "rgba(231,236,255,.9)";
-
-  const datasets = [{
-    label: "Prędkość (Mbps)",
-    yAxisID: "yMbps",
-    data: speedDataPoints,
-    borderColor: "rgba(99, 102, 241, 0.95)",
-    backgroundColor: "rgba(99, 102, 241, 0.2)",
-    borderWidth: 2,
-    pointRadius: 1.5,
-    tension: 0.25,
-    spanGaps: false,
-  }, {
-    label: "Online (0/1)",
-    yAxisID: "yRel",
-    data: onlineDataPoints,
-    borderColor: "rgba(34, 197, 94, 0.95)",
-    backgroundColor: "rgba(34, 197, 94, 0.15)",
-    borderWidth: 2,
-    pointRadius: 0,
-    stepped: true,
-    fill: true,
-    spanGaps: false,
-  }];
-
-  // Add blocked ping dataset if there are blocked periods
-  if (blockedPingPoints.length > 0) {
-    datasets.push({
-      label: "Ping wył.",
-      yAxisID: "yRel",
-      data: blockedPingPoints,
-      borderColor: "rgba(245, 158, 11, 0.8)",
-      backgroundColor: "rgba(245, 158, 11, 0.1)",
-      borderWidth: 2,
-      borderDash: [6, 4],
-      pointRadius: 0,
-      fill: false,
-      spanGaps: false,
-    });
-  }
-
-  // Add blocked speed dataset if there are blocked periods
-  if (blockedSpeedPoints.length > 0) {
-    datasets.push({
-      label: "Speedtest wył.",
-      yAxisID: "yMbps",
-      data: blockedSpeedPoints,
-      borderColor: "rgba(239, 68, 68, 0.8)",
-      backgroundColor: "rgba(239, 68, 68, 0.1)",
-      borderWidth: 2,
-      borderDash: [6, 4],
-      pointRadius: 0,
-      fill: false,
-      spanGaps: false,
-    });
-  }
-
-  const chartConfig = {
-    type: "line",
-    data: { datasets },
-    options: {
-      responsive: true,
-      scales: {
-        x: {
-          type: "time",
-          time: {
-            displayFormats: {
-              hour: "HH:mm",
-              minute: "HH:mm",
-              second: "HH:mm:ss",
-              day: "MM-dd",
-            },
-            tooltipFormat: "yyyy-MM-dd HH:mm:ss",
-          },
-          min: rangeFromMs,
-          max: rangeToMs,
-          ticks: { color: "rgba(194,204,240,.92)", maxRotation: 0, autoSkip: true },
-          grid: {
-            color: "rgba(231,236,255,.10)",
-            tickColor: "rgba(231,236,255,.10)",
-          },
-        },
-        yRel: {
-          position: "left",
-          min: 0,
-          max: relMax,
-          afterBuildTicks: (scale) => {
-            // Ensure there is a tick exactly at ONLINE_Y so the "1" label matches the plotted online level.
-            const eps = 1e-6;
-            const hasOnlineTick = (scale.ticks || []).some(t => Math.abs(Number(t.value) - ONLINE_Y) < eps);
-            if (!hasOnlineTick) {
-              scale.ticks.push({ value: ONLINE_Y });
-              scale.ticks.sort((a, b) => Number(a.value) - Number(b.value));
-            }
-          },
-          ticks: {
-            color: "rgba(169,180,221,.8)",
-            callback: (v) => {
-              const n = Number(v);
-              if (n === 0) return "0";
-              if (Math.abs(n - ONLINE_Y) < 1e-6) return "1";
-              return "";
-            },
-          },
-          grid: { color: "rgba(231,236,255,.06)" },
-          title: { display: true, text: "Online (0/1)", color: "rgba(169,180,221,.9)" },
-        },
-        yMbps: {
-          position: "right",
-          min: 0,
-          max: relMax,
-          grid: { drawOnChartArea: false },
-          ticks: {
-            color: "rgba(169,180,221,.8)",
-            callback: (v) => {
-              if (!currentAvgMbps || !Number.isFinite(currentAvgMbps)) return "";
-              return (Number(v) * currentAvgMbps).toFixed(0);
-            },
-          },
-          title: { display: true, text: "Prędkość (Mbps)", color: "rgba(169,180,221,.9)" },
-        },
-      },
-      plugins: {
-        legend: {
-          labels: {
-            color: legendTextColor,
-            usePointStyle: true,
-            pointStyleWidth: 40,
-            generateLabels: (chart) => {
-              return chart.data.datasets.map((ds, i) => {
-                // Create a small canvas for each legend icon to draw a line (solid or dashed)
-                const cvs = document.createElement("canvas");
-                cvs.width = 40;
-                cvs.height = 16;
-                const c = cvs.getContext("2d");
-                c.strokeStyle = ds.borderColor;
-                c.lineWidth = ds.borderWidth || 2;
-                c.setLineDash(ds.borderDash || []);
-                c.beginPath();
-                c.moveTo(0, 8);
-                c.lineTo(40, 8);
-                c.stroke();
-                return {
-                  text: ds.label,
-                  pointStyle: cvs,
-                  color: legendTextColor,
-                  fontColor: legendTextColor,
-                  fillStyle: "transparent",
-                  strokeStyle: "transparent",
-                  hidden: !chart.isDatasetVisible(i),
-                  datasetIndex: i,
-                };
-              });
-            },
-          },
-        },
-        tooltip: {
-          callbacks: {
-            label: (ctx) => {
-              if (ctx.dataset?.label?.startsWith("Prędkość")) {
-                const mbps = ctx.raw && typeof ctx.raw === "object" ? ctx.raw.mbps : null;
-                if (typeof mbps === "number" && Number.isFinite(mbps)) return `Prędkość: ${mbps.toFixed(2)} Mbps`;
-                return "Prędkość: brak";
-              }
-              if (ctx.dataset?.label?.startsWith("Online")) {
-                const v = ctx.raw && typeof ctx.raw === "object" ? ctx.raw.y : ctx.raw;
-                return `Online: ${v > 0 ? "1" : "0"}`;
-              }
-              if (ctx.dataset?.label?.includes("wył.")) {
-                return `${ctx.dataset.label}: pomiar wyłączony`;
-              }
-              return ctx.formattedValue;
-            }
-          }
-        }
-      }
+  const boxes = [];
+  const shade = (rows, style) => {
+    for (const row of rows || []) {
+      const from = parseIsoToMs(row.started_at);
+      if (from != null) boxes.push({ from, to: parseIsoToMs(row.ended_at) ?? Date.now(), ...style });
     }
   };
+  shade(blocked.items, { color: "rgba(157,178,188,.22)", hatch: true });
+  shade(outages.items, { color: "rgba(255,122,102,.45)" });
 
-  if (!speedChart) {
-    speedChart = new Chart(ctx, chartConfig);
-  } else {
+  // Nieudany test przerywa linię, zamiast udawać prostą między sąsiadami.
+  const series = (key, label, color) => ({
+    label,
+    data: items.map((i) => ({ x: parseIsoToMs(i.started_at), y: !i.error && i[key] > 0 ? i[key] : null })),
+    borderColor: color,
+    backgroundColor: color,
+    borderWidth: 2,
+    pointRadius: items.length > 200 ? 0 : 2.5,
+    tension: 0,
+  });
+  const datasets = [series("mbps", "Pobieranie", "#6fb7e9")];
+  if (items.some((i) => i.upload_mbps > 0)) datasets.push(series("upload_mbps", "Wysyłanie", "#f2b441"));
+
+  const options = {
+    interaction: { mode: "nearest", axis: "x", intersect: false },
+    scales: {
+      x: { type: "time", min: parseIsoToMs(speed.range?.from), max: parseIsoToMs(speed.range?.to), ticks: { maxRotation: 0 } },
+      y: { beginAtZero: true, title: { display: true, text: "Mb/s" } },
+    },
+    plugins: {
+      legend: { align: "start", labels: { boxWidth: 18, boxHeight: 2 } },
+      tooltip: {
+        callbacks: { label: (c) => `${c.dataset.label}: ${c.parsed.y == null ? "test nieudany" : `${c.parsed.y.toFixed(1)} Mb/s`}` },
+      },
+    },
+  };
+  if (speedChart) {
     speedChart.data.datasets = datasets;
-    speedChart.options.scales.x.min = rangeFromMs;
-    speedChart.options.scales.x.max = rangeToMs;
-    speedChart.options.scales.yRel.max = relMax;
-    speedChart.options.scales.yMbps.max = relMax;
-    speedChart.update();
+    speedChart.options = options;
+  } else {
+    speedChart = new Chart(qs("speedChart"), { type: "line", data: { datasets }, options, plugins: [Quality.backgroundPlugin] });
   }
+  speedChart.$quality = { boxes };
+  speedChart.update();
 }
 
 /**
@@ -1055,7 +739,14 @@ async function loadQuality() {
 
   qs("q-incidents").textContent = `${data.incident_count ?? 0}`;
   qs("q-downtime").textContent = formatSeconds(data.downtime_seconds ?? 0);
-  qs("q-percent").textContent = `${(data.downtime_percent ?? 0).toFixed(3)}%`;
+  qs("q-percent").textContent = `${(data.downtime_percent ?? 0).toFixed(2)}%`;
+}
+
+/** Ile trwała awaria; przy trwającej do teraz. */
+function outageLength(item) {
+  const from = parseIsoToMs(item.started_at);
+  const to = parseIsoToMs(item.ended_at);
+  return from == null || to == null ? "" : `trwała ${formatSeconds((to - from) / 1000)}`;
 }
 
 async function loadOutagesList() {
@@ -1076,7 +767,7 @@ async function loadOutagesList() {
   if (items.length === 0) {
     const div = document.createElement("div");
     div.className = "outage";
-    div.textContent = "Brak awarii w wybranym zakresie.";
+    div.textContent = "Brak awarii w wybranym okresie.";
     el.appendChild(div);
     return;
   }
@@ -1091,11 +782,11 @@ async function loadOutagesList() {
     // the button anyway would be an invitation to an error message.
     const verdict = it.open
       ? ` <span class="tool-muted">trwa</span>`
-      : ` <button type="button" class="linkbtn btn-small" data-action="toggle-expected"` +
+      : ` <button type="button" class="btn-small" data-action="toggle-expected"` +
         ` data-expected="${it.expected ? "1" : "0"}">` +
         `${it.expected ? "To była prawdziwa awaria" : "Oznacz jako spodziewaną"}</button>`;
     div.innerHTML =
-      `<span>Od: ${_escHtml(it.started_at)}  Do: ${_escHtml(it.ended_at)}</span>` +
+      `<span>${_escHtml(fmtWhen(it.started_at))}, ${_escHtml(outageLength(it))}</span>` +
       (badge ? ` <span class="badge badge-gray">${_escHtml(badge)}</span>` : "") +
       verdict;
     el.appendChild(div);
@@ -1136,42 +827,77 @@ function refreshExports() {
   qs("export-speed").href = `/api/export/speed.csv${q ? "?" + q : ""}`;
   qs("export-outages").href = `/api/export/outages.csv${q ? "?" + q : ""}`;
   qs("export-pings").href = `/api/export/pings.csv${q ? "?" + q : ""}`;
+  qs("s-export").href = `/api/stream/events.csv${q ? "?" + q : ""}`;
+  Quality.refreshExportLinks(params);
 }
 
-async function refreshTimeSeries() {
+// ---------------------------------------------------------------------------
+// widoki
+// ---------------------------------------------------------------------------
+
+//: Każdy widok pobiera tylko to, co sam pokazuje. Wspólne odświeżanie całości
+//: co 30 s kazało serwerowi czytać całe dni surowych danych dla niewidocznych sekcji.
+const VIEW_LOADERS = {
+  przeglad: (params) => [Overview.refresh(params), Overview.tickLive()],
+  zaciecia: (params) => [StreamPanel.refresh(params)],
+  lacze: (params) => [Quality.refresh(params), Devices.refresh(params)],
+  predkosc: () => [loadChart(), loadQuality(), loadOutagesList()],
+  narzedzia: () => [],
+};
+let lastRefreshAt = 0;
+let loadedKey = "";
+
+function currentView() {
+  const name = location.hash.slice(1);
+  return Object.hasOwn(VIEW_LOADERS, name) ? name : "przeglad";
+}
+
+function showView() {
+  const view = currentView();
+  for (const name of Object.keys(VIEW_LOADERS)) qs(`view-${name}`).hidden = name !== view;
+  for (const a of qs("views").children) {
+    if (a.hash === `#${view}`) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  qs("range-bar").hidden = view === "narzedzia";
+  refreshView(false);
+}
+
+/** Wczytaj widoczny widok. Bez `force` świeże dane tego samego widoku zostają. */
+async function refreshView(force) {
+  const view = currentView();
+  const key = `${view}|${currentRange}`;
+  if (!force && key === loadedKey && Date.now() - lastRefreshAt < 30_000) return;
+  loadedKey = key;
+  lastRefreshAt = Date.now();
   refreshExports();
-  const params = paramsFromInputs();
-  const tasks = [loadChart(), loadQuality(), loadOutagesList()];
-  if (typeof Quality !== "undefined") tasks.push(Quality.refresh(params));
-  if (typeof Devices !== "undefined") tasks.push(Devices.refresh(params));
-  if (typeof StreamPanel !== "undefined") tasks.push(StreamPanel.refresh(params));
-  await Promise.all(tasks);
-}
-
-function scheduleTimeSeriesRefresh() {
-  if (timeSeriesRefreshInFlight) return;
-  timeSeriesRefreshInFlight = (async () => {
-    try {
-      await refreshTimeSeries();
-      lastTimeSeriesRefreshAtMs = Date.now();
-    } finally {
-      timeSeriesRefreshInFlight = null;
-    }
-  })();
+  Quality.refreshStatus();
+  const results = await Promise.allSettled(VIEW_LOADERS[view](paramsFromInputs()));
+  const failed = results.find((it) => it.status === "rejected");
+  if (failed) toast(`Nie udało się wczytać danych: ${failed.reason.message}`, false);
+  const now = new Date();
+  qs("range-updated").textContent = `Stan z ${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`;
 }
 
 async function refreshAll() {
-  refreshExports();
-  const params = paramsFromInputs();
-  const tasks = [loadStatus(), loadChart(), loadQuality(), loadOutagesList()];
-  if (typeof Quality !== "undefined") tasks.push(Quality.refresh(params));
-  if (typeof Devices !== "undefined") tasks.push(Devices.refresh(params));
-  if (typeof StreamPanel !== "undefined") tasks.push(StreamPanel.refresh(params));
-  await Promise.all(tasks);
-  lastTimeSeriesRefreshAtMs = Date.now();
+  await loadStatus();
+  await refreshView(true);
 }
 
-qs("refresh").addEventListener("click", refreshAll);
+qs("range-custom").addEventListener("submit", (e) => {
+  e.preventDefault();
+  refreshView(true);
+});
+qs("range-presets").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-range]");
+  if (btn) setRange(btn.dataset.range);
+});
+window.addEventListener("hashchange", showView);
+document.addEventListener("click", (e) => {
+  // menu eksportu zamyka się po wyborze i po kliknięciu obok
+  const menu = qs("export-menu");
+  if (menu.open && !e.target.closest("#export-menu summary")) menu.open = false;
+});
 qs("outagesList")?.addEventListener("click", onOutagesListClick);
 qs("q-hide-expected")?.addEventListener("change", () => {
   // Filtr dotyczy i listy, i liczb nad nia, wiec odswiezamy obie naraz.
@@ -1199,29 +925,42 @@ for (const r of document.querySelectorAll("input[name='speedtest-mode']")) {
   });
 }
 
- (async () => {
-  initDatePickers();
-  setDefaultDateRange();
+//: Start dopiero po wczytaniu wszystkich skryptów (`defer`), więc żaden moduł nie jest jeszcze nieznany.
+document.addEventListener("DOMContentLoaded", async () => {
+  setChartDefaults();
+  datePicker(qs("from"));
+  datePicker(qs("to"));
+  setRange(localStorage.getItem("range") || "24", false);
   loadVersion();
-  await loadConfig();
-  await refreshAll();
-  setInterval(loadStatus, 2000);
-})().catch((e) => {
-  console.error(e);
+  loadConfig().catch((e) => toast(`Nie udało się wczytać ustawień: ${e.message}`, false));
+  showView();
+  // Częściej w trakcie testu prędkości, wcale przy zasłoniętej karcie.
+  const poll = async () => {
+    if (!document.hidden) await loadStatus().catch((e) => console.error(e));
+    setTimeout(poll, lastSpeedtestRunning ? 2000 : 5000);
+  };
+  poll();
 });
 
 function getSettingsDialog() {
   return qs("settings-modal");
 }
 
-function openSettings() {
-  const dlg = getSettingsDialog();
-  if (!dlg) return;
-  // Gdy /api/config wróciło zanim quality.js się wykonał, sekcje jakości są
-  // jeszcze puste — wypełnij je najpóźniej tutaj, przed pokazaniem okna.
-  if (typeof Quality !== "undefined") Quality.ensureConfigApplied();
-  if (typeof dlg.showModal === "function") dlg.showModal();
-  else dlg.setAttribute("open", "open");
+function showSettingsGroup(group) {
+  qs("settings-card").dataset.group = group;
+  for (const btn of qs("settings-groups").children) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.group === group));
+  }
+}
+
+/** @param {string} [group] grupa do pokazania  @param {string} [fieldId] pole, które dostaje fokus */
+function openSettings(group, fieldId) {
+  showSettingsGroup(group || qs("settings-card").dataset.group);
+  Quality.ensureConfigApplied();
+  Quality.refreshTargetsTable().then(Quality.refreshExpectedWindows);
+  Devices.refreshList();
+  getSettingsDialog().showModal();
+  if (fieldId) qs(fieldId).focus();
 }
 
 function closeSettings() {
@@ -1231,7 +970,11 @@ function closeSettings() {
   else dlg.removeAttribute("open");
 }
 
-qs("open-settings")?.addEventListener("click", openSettings);
+qs("open-settings").addEventListener("click", () => openSettings());
+qs("settings-groups").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-group]");
+  if (btn) showSettingsGroup(btn.dataset.group);
+});
 qs("close-settings")?.addEventListener("click", closeSettings);
 qs("dismiss-settings")?.addEventListener("click", closeSettings);
 
@@ -1278,8 +1021,8 @@ const TOOL_GROUPS = [
     tools: [
       {
         name: "dns_resolve_time",
-        label: "DNS Resolve Time",
-        desc: "Zmierz czas rozwiazywania nazwy domeny przez konkretny serwer DNS",
+        label: "Czas odpowiedzi DNS",
+        desc: "Zmierz czas rozwiązywania nazwy domeny przez konkretny serwer DNS",
         params: [
           { name: "domain", label: "Domena", type: "text", default: "google.com" },
           { name: "dns_server", label: "Serwer DNS", type: "text", default: "8.8.8.8" },
@@ -1288,8 +1031,8 @@ const TOOL_GROUPS = [
       },
       {
         name: "dns_propagation",
-        label: "DNS Propagation Check",
-        desc: "Sprawdz wynik DNS na wielu publicznych serwerach (Cloudflare, Google, Quad9, OpenDNS...)",
+        label: "Propagacja DNS",
+        desc: "Sprawdź wynik DNS na wielu publicznych serwerach (Cloudflare, Google, Quad9, OpenDNS...)",
         params: [
           { name: "domain", label: "Domena", type: "text", default: "example.com" },
           { name: "record_type", label: "Typ rekordu", type: "select", options: ["A","AAAA","MX","CNAME","TXT"], default: "A" },
@@ -1298,21 +1041,21 @@ const TOOL_GROUPS = [
       {
         name: "dns_leak_test",
         label: "DNS Leak Test",
-        desc: "Wykryj, ktore serwery DNS sa faktycznie uzywane przez Twoje polaczenie",
+        desc: "Wykryj, które serwery DNS są faktycznie używane przez Twoje połączenie",
         params: [],
       },
       {
         name: "dns_doh_dot_status",
         label: "DNS over HTTPS/TLS",
-        desc: "Sprawdz dostepnosc DoH i DoT na podanym serwerze DNS",
+        desc: "Sprawdź dostępność DoH i DoT na podanym serwerze DNS",
         params: [
           { name: "dns_server", label: "Serwer DNS", type: "text", default: "1.1.1.1" },
         ],
       },
       {
         name: "dns_server_comparison",
-        label: "Porownanie serwerow DNS",
-        desc: "Benchmark wielu serwerow DNS — sredni, min i max czas odpowiedzi",
+        label: "Porównanie serwerów DNS",
+        desc: "Porównaj wiele serwerów DNS: średni, min i max czas odpowiedzi",
         params: [
           { name: "domain", label: "Domena", type: "text", default: "google.com" },
           { name: "iterations", label: "Iteracje", type: "number", default: "5", min: 1, max: 20 },
@@ -1321,30 +1064,30 @@ const TOOL_GROUPS = [
     ],
   },
   {
-    id: "routing", label: "Routing i sciezka sieciowa",
+    id: "routing", label: "Trasa pakietów",
     tools: [
       {
         name: "traceroute",
         label: "Traceroute",
-        desc: "Pokaz sciezke pakietow do celu z opoznieniem na kazdym hop-ie",
+        desc: "Pokaż drogę pakietów do celu z opóźnieniem na każdym przeskoku",
         params: [
           { name: "target", label: "Cel", type: "text", default: "google.com" },
-          { name: "max_hops", label: "Max hops", type: "number", default: "30", min: 1, max: 40 },
+          { name: "max_hops", label: "Najwięcej przeskoków", type: "number", default: "30", min: 1, max: 40 },
         ],
       },
       {
         name: "mtr",
         label: "MTR (My Traceroute)",
-        desc: "Ciagly traceroute ze statystykami strat pakietow na kazdym hop-ie",
+        desc: "Ciągły traceroute ze statystykami strat pakietów na każdym przeskoku",
         params: [
           { name: "target", label: "Cel", type: "text", default: "google.com" },
-          { name: "count", label: "Liczba prob", type: "number", default: "10", min: 1, max: 100 },
+          { name: "count", label: "Liczba prób", type: "number", default: "10", min: 1, max: 100 },
         ],
       },
       {
         name: "bgp_as_path",
         label: "BGP/AS Path Lookup",
-        desc: "Sprawdz ASN, nazwe sieci i prefix CIDR dla podanego IP",
+        desc: "Sprawdź ASN, nazwę sieci i prefix CIDR dla podanego IP",
         params: [
           { name: "target", label: "IP lub host", type: "text", default: "8.8.8.8" },
         ],
@@ -1352,7 +1095,7 @@ const TOOL_GROUPS = [
       {
         name: "reverse_dns",
         label: "Reverse DNS Lookup",
-        desc: "Wyszukaj nazwe hosta (PTR) dla podanego adresu IP",
+        desc: "Wyszukaj nazwę hosta (PTR) dla podanego adresu IP",
         params: [
           { name: "ip", label: "Adres IP", type: "text", default: "8.8.8.8" },
         ],
@@ -1360,12 +1103,12 @@ const TOOL_GROUPS = [
     ],
   },
   {
-    id: "connection", label: "Info o polaczeniu",
+    id: "connection", label: "Połączenie",
     tools: [
       {
         name: "mtu_discovery",
-        label: "MTU Discovery",
-        desc: "Odkryj maksymalny rozmiar pakietu (MTU) na sciezce do celu",
+        label: "Największy pakiet (MTU)",
+        desc: "Odkryj maksymalny rozmiar pakietu (MTU) na drodze do celu",
         params: [
           { name: "target", label: "Cel", type: "text", default: "google.com" },
         ],
@@ -1373,32 +1116,32 @@ const TOOL_GROUPS = [
       {
         name: "geoip",
         label: "Geolokalizacja IP",
-        desc: "Pokaz lokalizacje geograficzna, ISP i organizacje dla IP (puste = Twoj IP)",
+        desc: "Pokaż lokalizację geograficzną, operatora i organizację dla IP (puste = Twój IP)",
         params: [
-          { name: "ip", label: "Adres IP (puste = Twoj)", type: "text", default: "" },
+          { name: "ip", label: "Adres IP (puste = Twój)", type: "text", default: "" },
         ],
       },
       {
         name: "public_ip",
-        label: "Public IP",
-        desc: "Pobierz publiczny adres IP z 3 niezaleznych serwisow i sprawdz spojnosc",
+        label: "Publiczny IP",
+        desc: "Pobierz publiczny adres IP z 3 niezależnych serwisów i sprawdź spójność",
         params: [],
       },
       {
         name: "nat_type",
-        label: "NAT Type Detection",
-        desc: "Wykryj typ NAT (Full Cone, Symmetric, etc.) przez protokol STUN",
+        label: "Typ NAT",
+        desc: "Wykryj typ NAT (Full Cone, Symmetric, etc.) przez protokół STUN",
         params: [],
       },
     ],
   },
   {
-    id: "local", label: "Siec lokalna",
+    id: "local", label: "Sieć lokalna",
     tools: [
       {
         name: "port_scan",
-        label: "Skaner portow TCP",
-        desc: "Skanuj otwarte porty TCP na podanym hoscie (max 1000 portow)",
+        label: "Skaner portów TCP",
+        desc: "Skanuj otwarte porty TCP na podanym hoście (do 1000 portów)",
         params: [
           { name: "target", label: "Adres IP / host", type: "text", default: "192.168.1.1" },
           { name: "ports", label: "Porty (np. 22,80,443 lub 1-1024)", type: "text", default: "22,80,443,8080,8443,3389,21,25,53,3306,5432" },
@@ -1407,16 +1150,16 @@ const TOOL_GROUPS = [
       },
       {
         name: "lan_discovery",
-        label: "LAN Device Discovery",
-        desc: "Skanuj podsiec w poszukiwaniu urzadzen (nmap -sn). Wymaga min /24",
+        label: "Urządzenia w sieci",
+        desc: "Skanuj podsieć w poszukiwaniu urządzeń (nmap -sn), np. 192.168.1.0/24",
         params: [
-          { name: "subnet", label: "Podsiec CIDR", type: "text", default: "192.168.1.0/24" },
+          { name: "subnet", label: "Podsieć CIDR", type: "text", default: "192.168.1.0/24" },
         ],
       },
       {
         name: "iperf_test",
-        label: "Internal Speed Test (iPerf3)",
-        desc: "Zmierz przepustowosc LAN do serwera iperf3. Wymaga uruchomionego serwera iperf3 na celu.",
+        label: "Przepustowość LAN (iperf3)",
+        desc: "Zmierz przepustowość LAN do serwera iperf3. Wymaga uruchomionego serwera iperf3 na celu.",
         params: [
           { name: "server", label: "Serwer iperf3", type: "text", default: "" },
           { name: "port", label: "Port", type: "number", default: "5201", min: 1, max: 65535 },
@@ -1427,7 +1170,7 @@ const TOOL_GROUPS = [
       {
         name: "dhcp_leases",
         label: "DHCP / Konfiguracja sieci",
-        desc: "Pokaz dzierzawy DHCP lub aktualny config sieci kontenera (ip addr/route)",
+        desc: "Pokaż dzierżawy DHCP lub bieżącą konfigurację sieci kontenera (ip addr/route)",
         params: [],
       },
     ],
@@ -1508,7 +1251,7 @@ function _createToolCard(tool) {
   const spinner = document.createElement("span");
   spinner.className = "tool-spinner";
   spinner.style.display = "none";
-  spinner.textContent = "\u23F3";
+  spinner.textContent = "Trwa…";
   actDiv.appendChild(spinner);
 
   const dur = document.createElement("span");
@@ -1590,13 +1333,13 @@ async function _runTool(toolName, card) {
     durEl.textContent = `${data.duration_ms?.toFixed(0) ?? "?"} ms`;
 
     if (data.status === "error") {
-      resDiv.innerHTML = `<div class="tool-error">Blad: ${_escHtml(data.error)}</div>`;
+      resDiv.innerHTML = `<div class="tool-error">Błąd: ${_escHtml(data.error)}</div>`;
     } else {
       resDiv.innerHTML = _formatToolResult(toolName, data.result);
     }
     resDiv.style.display = "";
   } catch (e) {
-    resDiv.innerHTML = `<div class="tool-error">Blad sieci: ${_escHtml(e.message)}</div>`;
+    resDiv.innerHTML = `<div class="tool-error">Błąd sieci: ${_escHtml(e.message)}</div>`;
     resDiv.style.display = "";
   } finally {
     runBtn.disabled = false;
@@ -1607,7 +1350,7 @@ async function _runTool(toolName, card) {
 // ---- Result formatters ----
 
 function _formatToolResult(toolName, result) {
-  if (!result) return '<div class="tool-empty">Brak wynikow</div>';
+  if (!result) return '<div class="tool-empty">Brak wyników</div>';
   switch (toolName) {
     case "dns_resolve_time": return _fmtDnsResolve(result);
     case "dns_propagation": return _fmtDnsPropagation(result);
@@ -1642,20 +1385,20 @@ function _fmtDnsResolve(r) {
 
 function _fmtDnsPropagation(r) {
   const consistent = r.consistent
-    ? '<span class="tool-ok">Spojne</span>'
-    : '<span class="tool-bad">Niespojne</span>';
-  let html = `<div style="margin-bottom:8px">Domena: <b>${_escHtml(r.domain)}</b> (${_escHtml(r.record_type)}) — ${consistent}</div>`;
+    ? '<span class="tool-ok">Spójne</span>'
+    : '<span class="tool-bad">Niespójne</span>';
+  let html = `<div>Domena: <b>${_escHtml(r.domain)}</b> (${_escHtml(r.record_type)}) — ${consistent}</div>`;
   html += `<table class="tool-table"><tr><th>Serwer</th><th>IP</th><th>Czas</th><th>Odpowiedzi</th><th></th></tr>`;
   for (const s of (r.servers || [])) {
     const errTd = s.error ? `<td class="tool-bad">${_escHtml(s.error)}</td>` : "<td></td>";
-    html += `<tr><td>${_escHtml(s.name)}</td><td class="tool-muted">${_escHtml(s.ip)}</td><td>${s.time_ms} ms</td><td>${(s.answers||[]).join(", ")}</td>${errTd}</tr>`;
+    html += `<tr><td>${_escHtml(s.name)}</td><td class="tool-muted">${_escHtml(s.ip)}</td><td>${s.time_ms} ms</td><td>${(s.answers||[]).map(_escHtml).join(", ")}</td>${errTd}</tr>`;
   }
   html += "</table>";
   return html;
 }
 
 function _fmtDnsLeak(r) {
-  let html = `<div style="margin-bottom:8px">Wykryte serwery DNS: <b>${r.count}</b></div>`;
+  let html = `<div>Wykryte serwery DNS: <b>${r.count}</b></div>`;
   if (r.detected_dns_servers?.length) {
     html += `<table class="tool-table"><tr><th>IP</th><th>Hostname</th></tr>`;
     for (const s of r.detected_dns_servers) {
@@ -1663,14 +1406,14 @@ function _fmtDnsLeak(r) {
     }
     html += "</table>";
   }
-  html += `<div class="tool-muted" style="margin-top:6px;font-size:11px">Metoda: ${_escHtml(r.method)}</div>`;
+  html += `<div class="tool-muted" style="margin-top:6px;font-size:13px">Metoda: ${_escHtml(r.method)}</div>`;
   return html;
 }
 
 function _fmtDohDot(r) {
   const _status = (obj) => obj?.available
-    ? `<span class="tool-ok">Dostepny</span> (${obj.time_ms} ms)`
-    : `<span class="tool-bad">Niedostepny</span>` + (obj?.error ? ` — ${_escHtml(obj.error)}` : "");
+    ? `<span class="tool-ok">Dostępny</span> (${obj.time_ms} ms)`
+    : `<span class="tool-bad">Niedostępny</span>` + (obj?.error ? ` — ${_escHtml(obj.error)}` : "");
   return `<table class="tool-table">
     <tr><td class="tool-key">Serwer</td><td>${_escHtml(r.dns_server)}</td></tr>
     <tr><td class="tool-key">Plain DNS</td><td>${_status(r.plain_dns)}</td></tr>
@@ -1680,7 +1423,7 @@ function _fmtDohDot(r) {
 }
 
 function _fmtDnsComparison(r) {
-  let html = `<div style="margin-bottom:8px">Domena: <b>${_escHtml(r.domain)}</b>, iteracje: ${r.iterations}</div>`;
+  let html = `<div>Domena: <b>${_escHtml(r.domain)}</b>, iteracje: ${r.iterations}</div>`;
   html += `<table class="tool-table"><tr><th>Serwer</th><th>IP</th><th>Avg</th><th>Min</th><th>Max</th></tr>`;
   for (const s of (r.servers || [])) {
     html += `<tr><td>${_escHtml(s.name)}</td><td class="tool-muted">${_escHtml(s.ip)}</td>
@@ -1691,7 +1434,7 @@ function _fmtDnsComparison(r) {
 }
 
 function _fmtTraceroute(r) {
-  let html = `<div style="margin-bottom:8px">Cel: <b>${_escHtml(r.target)}</b>`;
+  let html = `<div>Cel: <b>${_escHtml(r.target)}</b>`;
   if (r.resolved_ip) html += ` (${_escHtml(r.resolved_ip)})`;
   html += "</div>";
   if (r.hops?.length) {
@@ -1704,13 +1447,13 @@ function _fmtTraceroute(r) {
     }
     html += "</table>";
   } else if (r.raw) {
-    html += `<pre style="white-space:pre-wrap;font-size:11px">${_escHtml(r.raw)}</pre>`;
+    html += `<pre style="white-space:pre-wrap;font-size:13px">${_escHtml(r.raw)}</pre>`;
   }
   return html;
 }
 
 function _fmtMtr(r) {
-  let html = `<div style="margin-bottom:8px">Cel: <b>${_escHtml(r.target)}</b>, proby: ${r.count}</div>`;
+  let html = `<div>Cel: <b>${_escHtml(r.target)}</b>, próby: ${r.count}</div>`;
   if (r.report?.length) {
     html += `<table class="tool-table"><tr><th>#</th><th>Host</th><th>Loss%</th><th>Sent</th><th>Avg</th><th>Best</th><th>Worst</th><th>StDev</th></tr>`;
     for (let i = 0; i < r.report.length; i++) {
@@ -1733,7 +1476,7 @@ function _fmtBgp(r) {
     <tr><td class="tool-key">Nazwa AS</td><td>${_escHtml(r.as_name)}</td></tr>
     <tr><td class="tool-key">Kraj AS</td><td>${_escHtml(r.as_country)}</td></tr>
     <tr><td class="tool-key">Prefix</td><td>${_escHtml(r.prefix)}</td></tr>
-    <tr><td class="tool-key">Siec</td><td>${_escHtml(r.network_name)}</td></tr>
+    <tr><td class="tool-key">Sieć</td><td>${_escHtml(r.network_name)}</td></tr>
   </table>`;
 }
 
@@ -1745,7 +1488,7 @@ function _fmtReverseDns(r) {
     html += `<tr><td class="tool-key">Hostname(s)</td><td><b>${r.hostnames.map(h => _escHtml(h)).join("<br>")}</b></td></tr>`;
   }
   if (r.error) {
-    html += `<tr><td class="tool-key">Blad</td><td class="tool-bad">${_escHtml(r.error)}</td></tr>`;
+    html += `<tr><td class="tool-key">Błąd</td><td class="tool-bad">${_escHtml(r.error)}</td></tr>`;
   }
   html += "</table>";
   return html;
@@ -1754,8 +1497,8 @@ function _fmtReverseDns(r) {
 function _fmtMtu(r) {
   return `<table class="tool-table">
     <tr><td class="tool-key">Cel</td><td>${_escHtml(r.target)}</td></tr>
-    <tr><td class="tool-key">MTU</td><td><b>${r.mtu} bajtow</b></td></tr>
-    <tr><td class="tool-key">Payload MTU</td><td>${r.path_mtu_payload} bajtow</td></tr>
+    <tr><td class="tool-key">MTU</td><td><b>${r.mtu} bajtów</b></td></tr>
+    <tr><td class="tool-key">Payload MTU</td><td>${r.path_mtu_payload} bajtów</td></tr>
   </table>`;
 }
 
@@ -1768,14 +1511,14 @@ function _fmtGeoip(r) {
     <tr><td class="tool-key">ISP</td><td>${_escHtml(r.isp)}</td></tr>
     <tr><td class="tool-key">Organizacja</td><td>${_escHtml(r.org)}</td></tr>
     <tr><td class="tool-key">AS</td><td>${_escHtml(r.as)}</td></tr>
-    <tr><td class="tool-key">Wspolrzedne</td><td>${r.lat}, ${r.lon}</td></tr>
+    <tr><td class="tool-key">Współrzędne</td><td>${r.lat}, ${r.lon}</td></tr>
     <tr><td class="tool-key">Strefa czasowa</td><td>${_escHtml(r.timezone)}</td></tr>
   </table>`;
 }
 
 function _fmtPublicIp(r) {
-  const icon = r.consistent ? '<span class="tool-ok">Spojne</span>' : '<span class="tool-bad">Niespojne</span>';
-  let html = `<div style="margin-bottom:8px">Publiczny IP: <b>${_escHtml(r.ip)}</b> — ${icon}</div>`;
+  const icon = r.consistent ? '<span class="tool-ok">Spójne</span>' : '<span class="tool-bad">Niespójne</span>';
+  let html = `<div>Publiczny IP: <b>${_escHtml(r.ip)}</b> — ${icon}</div>`;
   html += `<table class="tool-table"><tr><th>Serwis</th><th>Wynik</th></tr>`;
   for (const [svc, ip] of Object.entries(r.sources || {})) {
     html += `<tr><td>${_escHtml(svc)}</td><td>${_escHtml(ip)}</td></tr>`;
@@ -1787,17 +1530,17 @@ function _fmtPublicIp(r) {
 function _fmtNat(r) {
   return `<table class="tool-table">
     <tr><td class="tool-key">Typ NAT</td><td><b>${_escHtml(r.nat_type)}</b></td></tr>
-    <tr><td class="tool-key">Zewnetrzny IP</td><td>${_escHtml(r.external_ip)}</td></tr>
-    <tr><td class="tool-key">Zewnetrzny port</td><td>${r.external_port}</td></tr>
+    <tr><td class="tool-key">Zewnętrzny IP</td><td>${_escHtml(r.external_ip)}</td></tr>
+    <tr><td class="tool-key">Zewnętrzny port</td><td>${r.external_port}</td></tr>
   </table>`;
 }
 
 function _fmtPortScan(r) {
   const open = (r.open_ports || []).length;
-  let html = `<div style="margin-bottom:8px">Cel: <b>${_escHtml(r.target)}</b> — skanowano ${r.scanned_ports} portow, otwartych: <b>${open}</b></div>`;
+  let html = `<div>Cel: <b>${_escHtml(r.target)}</b> — skanowano ${r.scanned_ports} portów, otwartych: <b>${open}</b></div>`;
   const ports = r.all_ports || r.open_ports || [];
   if (ports.length) {
-    html += `<table class="tool-table"><tr><th>Port</th><th>Stan</th><th>Usluga</th></tr>`;
+    html += `<table class="tool-table"><tr><th>Port</th><th>Stan</th><th>Usługa</th></tr>`;
     for (const p of ports) {
       const cls = p.state === "open" ? "tool-ok" : "tool-muted";
       html += `<tr><td>${p.port}</td><td class="${cls}">${p.state}</td><td class="tool-muted">${_escHtml(p.service)}</td></tr>`;
@@ -1808,7 +1551,7 @@ function _fmtPortScan(r) {
 }
 
 function _fmtLanDiscovery(r) {
-  let html = `<div style="margin-bottom:8px">Podsiec: <b>${_escHtml(r.subnet)}</b> — znalezione urzadzenia: <b>${r.total}</b></div>`;
+  let html = `<div>Podsieć: <b>${_escHtml(r.subnet)}</b> — znalezione urządzenia: <b>${r.total}</b></div>`;
   if (r.devices?.length) {
     html += `<table class="tool-table"><tr><th>IP</th><th>MAC</th><th>Vendor</th><th>Hostname</th></tr>`;
     for (const d of r.devices) {
@@ -1817,7 +1560,7 @@ function _fmtLanDiscovery(r) {
     html += "</table>";
   }
   if (r.raw) {
-    html += `<pre style="white-space:pre-wrap;font-size:11px;margin-top:8px">${_escHtml(r.raw)}</pre>`;
+    html += `<pre style="white-space:pre-wrap;font-size:13px;margin-top:8px">${_escHtml(r.raw)}</pre>`;
   }
   return html;
 }
@@ -1828,12 +1571,12 @@ function _fmtIperf(r) {
     <tr><td class="tool-key">Kierunek</td><td>${_escHtml(r.direction)}</td></tr>
     <tr><td class="tool-key">Czas</td><td>${r.duration_s} s</td></tr>
     <tr><td class="tool-key">Transfer</td><td>${(r.transfer_bytes / 1048576).toFixed(2)} MB</td></tr>
-    <tr><td class="tool-key">Przepustowosc</td><td><b>${r.bandwidth_mbps} Mbps</b></td></tr>
+    <tr><td class="tool-key">Przepustowość</td><td><b>${r.bandwidth_mbps} Mb/s</b></td></tr>
   </table>`;
 }
 
 function _fmtDhcp(r) {
-  let html = `<div style="margin-bottom:8px">Zrodlo: <b>${_escHtml(r.source)}</b> — wpisow: ${r.count}</div>`;
+  let html = `<div>Źródło: <b>${_escHtml(r.source)}</b> — wpisów: ${r.count}</div>`;
   if (r.leases?.length) {
     html += `<table class="tool-table">`;
     for (const lease of r.leases) {
@@ -1856,20 +1599,6 @@ function _fmtGeneric(r) {
   html += "</table>";
   return html;
 }
-
-// ---- Tools toggle ----
-qs("tools-header")?.addEventListener("click", () => {
-  const body = qs("tools-body");
-  const btn = qs("tools-toggle");
-  if (!body || !btn) return;
-  if (body.style.display === "none") {
-    body.style.display = "";
-    btn.innerHTML = "&#9650;";
-  } else {
-    body.style.display = "none";
-    btn.innerHTML = "&#9660;";
-  }
-});
 
 // Initialize tools section
 renderToolsSection();

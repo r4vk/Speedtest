@@ -31,7 +31,7 @@ const Quality = (() => {
 
   const TARGET_KINDS = ["gateway", "internet", "dns", "https", "tcp"];
   const TARGET_PROTOCOLS = ["icmp", "tcp", "dns", "https"];
-  const CHART_PALETTE = ["#6366f1", "#22c55e", "#f59e0b", "#ef4444", "#06b6d4", "#a855f7", "#eab308", "#14b8a6"];
+  const CHART_PALETTE = ["#6fb7e9", "#f2b441", "#4cc3a0", "#b79cf2", "#ff8f7a", "#d5dde0"];
 
   // Pola /api/config, którymi zarządza ten moduł (spec §12, quality_settings.py).
   const CONFIG_NUMBER_FIELDS = [
@@ -155,7 +155,7 @@ const Quality = (() => {
   function summarizeStats(entries, incidentCount) {
     const measured = (entries || []).filter((e) => e.data_source !== "none");
     if (!measured.length) {
-      return { tone: "warn", text: "Brak pomiarów w wybranym okresie — nie ma jeszcze z czego wyliczyć oceny." };
+      return { tone: "warn", text: "Brak pomiarów w wybranym okresie." };
     }
     const counts = { great: 0, good: 0, poor: 0, unknown: 0 };
     for (const e of measured) counts[rateTarget(e)] += 1;
@@ -164,20 +164,21 @@ const Quality = (() => {
     let verdict;
     let tone;
     if (counts.poor > 0) {
-      verdict = `Wykryto problemy: ${counts.poor} z ${measured.length} celów oceniono słabo.`;
+      verdict = `Ping pokazuje problemy: ${counts.poor} z ${measured.length} celów oceniono słabo.`;
       tone = "bad";
     } else if (counts.good > 0) {
-      verdict = "Łącze działało dobrze, z drobnymi wahaniami.";
+      verdict = "Ping w normie, z drobnymi wahaniami.";
       tone = "warn";
     } else {
-      verdict = "Łącze działało świetnie.";
+      verdict = "Ping w normie.";
       tone = "good";
     }
     const inc = Number(incidentCount) || 0;
     const incText = inc > 0 ? `Zarejestrowane incydenty: ${inc}.` : "Bez zarejestrowanych incydentów.";
     return {
       tone,
-      text: `<strong>${verdict}</strong> Łączna utrata pakietów: ${loss}. ${incText} Szczegóły — w tabeli poniżej.`,
+      text: `<strong>${verdict}</strong> Łączna utrata pakietów: ${loss}. ${incText}` +
+        (tone === "bad" ? "" : " Krótszych zacięć ping co sekundę nie widzi, są w widoku Zacięcia."),
     };
   }
 
@@ -262,7 +263,7 @@ const Quality = (() => {
 
   function hexToRgba(hex, alpha) {
     const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex || "");
-    if (!m) return `rgba(99,102,241,${alpha})`;
+    if (!m) return `rgba(111,183,233,${alpha})`;
     const r = parseInt(m[1], 16);
     const g = parseInt(m[2], 16);
     const b = parseInt(m[3], 16);
@@ -277,7 +278,7 @@ const Quality = (() => {
     const el = qs(id);
     if (!el) return;
     el.textContent = text;
-    el.style.color = ok ? "rgba(34,197,94,.95)" : "rgba(239,68,68,.95)";
+    el.style.color = ok ? "var(--good)" : "var(--bad)";
     setTimeout(() => {
       el.textContent = "";
       el.style.color = "";
@@ -339,25 +340,11 @@ const Quality = (() => {
   // pasek statusu
   // ---------------------------------------------------------------------
 
-  const AVAILABILITY_TEXT = { up: "online", down: "offline", no_data: "brak danych" };
-  const AVAILABILITY_CLASS = { up: "badge-ok", down: "badge-bad", no_data: "badge-gray" };
-  const QUALITY_TEXT = { ok: "ok", degraded: "pogorszona", unknown: "nieznana" };
-  const QUALITY_CLASS = { ok: "badge-ok", degraded: "badge-bad", unknown: "badge-gray" };
-  const ICMP_METHOD_TEXT = { ping: "ICMP przez ping", unavailable: "ICMP niedostępne — sprawdź uprawnienia kontenera" };
-  const BLOCKED_REASON_TEXT = { disabled: "monitor wyłączony", schedule: "blokada harmonogramu" };
+  const ICMP_METHOD_TEXT = { unavailable: "Ping (ICMP) jest niedostępny. Sprawdź uprawnienia kontenera." };
+  const BLOCKED_REASON_TEXT = { disabled: "Pomiar ping jest wyłączony w Ustawieniach.", schedule: "Pomiar ping jest teraz wstrzymany przez harmonogram blokad." };
 
   function renderStatus(status) {
     if (!status) return;
-    const availBadge = qs("q-badge-availability");
-    if (availBadge) {
-      availBadge.textContent = `Dostępność: ${AVAILABILITY_TEXT[status.availability] || "brak danych"}`;
-      availBadge.className = `badge ${AVAILABILITY_CLASS[status.availability] || "badge-gray"}`;
-    }
-    const qualityBadge = qs("q-badge-quality");
-    if (qualityBadge) {
-      qualityBadge.textContent = `Jakość: ${QUALITY_TEXT[status.quality] || "nieznana"}`;
-      qualityBadge.className = `badge ${QUALITY_CLASS[status.quality] || "badge-gray"}`;
-    }
     const lanBadge = qs("q-badge-lan");
     if (lanBadge) lanBadge.style.display = status.lan_degraded ? "" : "none";
 
@@ -367,7 +354,6 @@ const Quality = (() => {
       if (method && method !== "dgram" && method !== "raw" && ICMP_METHOD_TEXT[method]) {
         icmpHint.textContent = ICMP_METHOD_TEXT[method];
         icmpHint.style.display = "";
-        icmpHint.classList.toggle("q-hint-warn", method === "unavailable");
       } else {
         icmpHint.style.display = "none";
       }
@@ -387,7 +373,7 @@ const Quality = (() => {
     const coverageEl = qs("q-coverage-24h");
     if (coverageEl) {
       const pct = status.coverage_24h_pct;
-      coverageEl.textContent = `pokrycie danych 24h: ${typeof pct === "number" ? pct.toFixed(1) : "–"} %`;
+      coverageEl.textContent = typeof pct === "number" ? `Ping działał przez ${pct.toFixed(1)}% ostatniej doby.` : "";
     }
 
     // Pokrycie nie wie o wierszach odrzuconych przy zapisie — to jedyne
@@ -410,6 +396,7 @@ const Quality = (() => {
       if (status.load_test_running) {
         runBtn.disabled = true;
         runBtn.textContent = "Test w toku…";
+        setTimeout(refreshStatus, 5000);
       } else if (runBtn.textContent === "Test w toku…") {
         runBtn.disabled = false;
         runBtn.textContent = "Uruchom test obciążeniowy";
@@ -443,12 +430,6 @@ const Quality = (() => {
           ctx.moveTo(x, chartArea.top);
           ctx.lineTo(x, chartArea.bottom);
           ctx.stroke();
-          if (box.label) {
-            ctx.setLineDash([]);
-            ctx.fillStyle = box.color;
-            ctx.font = "10px sans-serif";
-            ctx.fillText(box.label, Math.min(x + 3, chartArea.right - 4), chartArea.top + 11);
-          }
           ctx.restore();
           continue;
         }
@@ -482,10 +463,10 @@ const Quality = (() => {
     },
   };
 
-  const INCIDENT_BOX_COLOR = "rgba(239,68,68,0.20)";
+  const INCIDENT_BOX_COLOR = "rgba(255,122,102,0.32)";
   //: Spodziewany incydent nadal się wydarzył, więc zostaje na osi — tylko
   //: blednie. Wycięcie go zrobiłoby w obrazie dziurę, której nic nie tłumaczy.
-  const EXPECTED_INCIDENT_BOX_COLOR = "rgba(239,68,68,0.07)";
+  const EXPECTED_INCIDENT_BOX_COLOR = "rgba(255,122,102,0.11)";
 
   function buildChartBoxes(timeline) {
     const boxes = [];
@@ -505,18 +486,18 @@ const Quality = (() => {
       const from = parseIsoToMs(gap.from);
       const to = parseIsoToMs(gap.to);
       if (from == null || to == null) continue;
-      boxes.push({ from, to, color: "rgba(148,163,184,0.28)", hatch: true });
+      boxes.push({ from, to, color: "rgba(157,178,188,0.22)", hatch: true });
     }
     for (const lt of timeline.load_tests || []) {
       const from = parseIsoToMs(lt.started_at);
       if (from == null) continue;
       const to = parseIsoToMs(lt.ended_at);
-      boxes.push({ from, to: to == null ? Date.now() : to, color: "rgba(59,130,246,0.22)" });
+      boxes.push({ from, to: to == null ? Date.now() : to, color: "rgba(111,183,233,0.25)" });
     }
     for (const ann of timeline.annotations || []) {
       const at = parseIsoToMs(ann.at);
       if (at == null) continue;
-      boxes.push({ from: at, to: at, line: true, color: "rgba(234,179,8,0.9)", label: ann.label || "" });
+      boxes.push({ from: at, to: at, line: true, color: "rgba(242,180,65,0.9)", label: ann.label || "" });
     }
     return boxes;
   }
@@ -562,8 +543,8 @@ const Quality = (() => {
     }
   }
 
-  const AXIS_TEXT = "rgba(169,180,221,.85)";
-  const AXIS_GRID = "rgba(231,236,255,.08)";
+  const AXIS_TEXT = "#9db2bc";
+  const AXIS_GRID = "rgba(157,178,188,.14)";
   //: Oba wykresy mają osie Y tej samej szerokości, żeby ta sama godzina
   //: leżała w tym samym miejscu nad i pod sobą.
   const Y_AXIS_WIDTH = 58;
@@ -587,7 +568,6 @@ const Quality = (() => {
     const lossCanvas = qs("qualityLossChart");
     if (!canvas || typeof Chart === "undefined") return;
     const entries = (timeline.targets || []).filter((e) => visibleTargetIds.has((e.target || {}).id));
-    const legendColor = (getComputedStyle(document.documentElement).getPropertyValue("--text") || "").trim() || "rgba(231,236,255,.9)";
     const rangeFrom = parseIsoToMs(timeline.range && timeline.range.from);
     const rangeTo = parseIsoToMs(timeline.range && timeline.range.to);
 
@@ -632,21 +612,21 @@ const Quality = (() => {
       const marker = (data, base) => ({
         pointStyle: data.map((d) => (d.clipped ? "triangle" : "circle")),
         pointRadius: data.map((d, i) => (d.clipped ? 6 : points[i] && points[i].partial ? 3 : base)),
-        pointBackgroundColor: data.map((d) => (d.clipped ? "#ef4444" : color)),
-        pointBorderColor: data.map((d) => (d.clipped ? "#ef4444" : color)),
+        pointBackgroundColor: data.map((d) => (d.clipped ? "#ff7a66" : color)),
+        pointBorderColor: data.map((d) => (d.clipped ? "#ff7a66" : color)),
       });
       const p50 = series("p50");
       const p95 = series("p95");
       latencySets.push({
         ...common,
-        label: `${t.name} — typowy (p50)`,
+        label: `${t.name}, typowy`,
         data: p50,
         borderWidth: 2.2,
         ...marker(p50, 0),
       });
       latencySets.push({
         ...common,
-        label: `${t.name} — wolniejsze (p95)`,
+        label: `${t.name}, wolniejsze`,
         data: p95,
         borderColor: hexToRgba(color, 0.7),
         borderWidth: 1.4,
@@ -656,8 +636,8 @@ const Quality = (() => {
       lossSets.push({
         type: "bar",
         yAxisID: "y",
-        label: `${t.name} — utrata pakietów`,
-        data: points.map((p) => ({ x: parseIsoToMs(p.t), y: lossValueForPoint(p) })),
+        label: `${t.name}`,
+        data: points.map((p) => ({ x: parseIsoToMs(p.t), y: lossValueForPoint(p) || null })),
         backgroundColor: hexToRgba(color, 0.75),
         borderColor: color,
         borderWidth: 1,
@@ -698,10 +678,10 @@ const Quality = (() => {
           interaction: { mode: "nearest", axis: "x", intersect: false },
           scales: {
             x: xScale,
-            y: yAxis("Ping (ms) — niżej = lepiej", cap == null ? {} : { max: cap }),
+            y: yAxis("ms", cap == null ? {} : { max: cap }),
           },
           plugins: {
-            legend: { labels: { color: legendColor, usePointStyle: false, boxWidth: 28 } },
+            legend: { align: "start", labels: { usePointStyle: false, boxWidth: 22, boxHeight: 1 } },
             tooltip: {
               callbacks: {
                 label(ctx) {
@@ -731,8 +711,8 @@ const Quality = (() => {
             scales: {
               //: `offset: false` — słupki na osi czasu domyślnie dostają zapas po
               //: bokach, przez co oś rozjeżdża się z wykresem pingu nad nimi.
-              x: { ...xScale, offset: false, ticks: { ...xScale.ticks, display: false } },
-              y: yAxis("Utrata (%)", { suggestedMax: 1 }),
+              x: { ...xScale, offset: false, ticks: { ...xScale.ticks, display: false }, grid: { display: false } },
+              y: yAxis("%", { suggestedMax: 1 }),
             },
             plugins: {
               legend: { display: false },
@@ -757,15 +737,16 @@ const Quality = (() => {
       const lastComplete = timeline.last_complete_bucket;
       const parts = [];
       if (bucket) {
-        parts.push(`jeden punkt = ${bucket >= 60 ? `${Math.round(bucket / 60)} min` : `${bucket} s`} pomiarów`);
+        parts.push(`jeden punkt to ${bucket >= 60 ? `${Math.round(bucket / 60)} min` : `${bucket} s`} pomiarów`);
       }
-      if (lastComplete) parts.push(`dane do: ${lastComplete}`);
+      if (lastComplete) parts.push(`dane do: ${fmtWhen(lastComplete)}`);
       if (clippedCount > 0) {
         parts.push(`▲ ${clippedCount} pkt poza skalą (najwyżej ${clippedMax.toFixed(1)} ms) — skala pingu kończy się na ${cap} ms`);
       }
       const anyLoss = lossSets.some((set) => set.data.some((d) => typeof d.y === "number" && d.y > 0));
-      if (lossSets.length && !anyLoss) parts.push("w wybranych celach nie zgubiono żadnych pakietów ✓");
-      caption.textContent = parts.join(" · ");
+      if (lossSets.length && !anyLoss) parts.push("w pokazanych celach nie zgubiono żadnych pakietów");
+      const text = parts.join("; ");
+      caption.textContent = text ? `${text[0].toUpperCase()}${text.slice(1)}.` : "";
     }
   }
 
@@ -793,34 +774,28 @@ const Quality = (() => {
     const tr = document.createElement("tr");
     const t = entry.target || {};
     const s = entry.stats || {};
-    const source = entry.data_source;
     //: Opis tego, co dla danej metody znaczy "strata", ląduje w podpowiedzi
     //: (najechanie myszką) zamiast powtarzać się tekstem w każdym wierszu.
     const noteTitle = _escHtml(entry.note || "");
-    const nameCell = `<td>${_escHtml(t.name || "")}</td><td title="${noteTitle}">${_escHtml(t.protocol || "")}</td>`;
-    if (source === "none") {
-      tr.innerHTML = `${nameCell}<td colspan="12" class="tool-muted" style="font-style:italic;text-align:center;">brak danych</td>`;
-      return tr;
-    }
-    const lossSuffix = source === "aggregates" ? ' <span class="q-tag">(z agregatów)</span>' : "";
-    const errorKinds = entry.error_kinds || {};
-    const errTitle = Object.entries(errorKinds)
+    const lossSuffix = entry.data_source === "aggregates" ? ' <span class="q-tag">(z agregatów)</span>' : "";
+    const errTitle = Object.entries(entry.error_kinds || {})
       .map(([k, v]) => `${k}: ${v}`)
       .join(", ");
     tr.innerHTML = `
-      ${nameCell}
-      <td>${s.attempts ?? 0}</td>
-      <td>${s.ok ?? 0}</td>
-      <td>${s.timeouts ?? 0}</td>
-      <td title="${_escHtml(errTitle)}">${s.errors ?? 0}</td>
-      <td title="${noteTitle}">${fmtPct(s.loss_pct)}${lossSuffix}</td>
-      <td>${fmtMs(s.rtt_p50_ms)}</td>
-      <td>${fmtMs(s.rtt_p95_ms)}</td>
-      <td>${fmtMs(s.rtt_p99_ms)}</td>
-      <td>${fmtMs(s.rtt_max_ms)}</td>
-      <td>${fmtMs(s.rtt_variation_ms)}</td>
-      <td>${s.longest_fail_streak ?? 0}</td>
+      <td>${_escHtml(t.name || "")}</td>
+      <td title="${noteTitle}">${_escHtml(t.protocol || "")}</td>
       <td>${ratingBadge(rateTarget(entry))}</td>
+      <td class="num" title="${noteTitle}">${fmtPct(s.loss_pct)}${lossSuffix}</td>
+      <td class="num">${fmtMs(s.rtt_p50_ms)}</td>
+      <td class="num">${fmtMs(s.rtt_p95_ms)}</td>
+      <td class="num">${fmtMs(s.rtt_variation_ms)}</td>
+      <td class="num">${s.longest_fail_streak ?? 0}</td>
+      <td class="num more">${fmtMs(s.rtt_p99_ms)}</td>
+      <td class="num more">${fmtMs(s.rtt_max_ms)}</td>
+      <td class="num more">${s.attempts ?? 0}</td>
+      <td class="num more">${s.ok ?? 0}</td>
+      <td class="num more">${s.timeouts ?? 0}</td>
+      <td class="num more" title="${_escHtml(errTitle)}">${s.errors ?? 0}</td>
     `;
     return tr;
   }
@@ -831,21 +806,19 @@ const Quality = (() => {
     const tbody = qs("q-stats-tbody");
     if (tbody) {
       tbody.innerHTML = "";
-      const entries = data.targets || [];
-      for (const entry of entries) {
-        tbody.appendChild(buildStatsRow(entry));
-      }
-      const sumRow = qs("q-stats-sum-row");
-      if (sumRow) {
-        const measured = entries.filter((e) => e.data_source !== "none");
-        const sum = buildSumRow(measured);
-        sumRow.innerHTML = `
-          <td title="Suma liczników ze wszystkich celów; utrata liczona z sum, nie jako średnia procentów"><b>Razem</b></td><td></td>
-          <td>${sum.attempts}</td><td>${sum.ok}</td><td>${sum.timeouts}</td><td>${sum.errors}</td>
-          <td>${fmtPct(sum.loss_pct)}</td>
-          <td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td>
-        `;
-      }
+      const entries = (data.targets || []).filter((e) => e.data_source !== "none");
+      for (const entry of entries) tbody.appendChild(buildStatsRow(entry));
+      const sum = buildSumRow(entries);
+      qs("q-stats-sum-row").innerHTML = entries.length
+        ? `
+          <td title="Suma liczników ze wszystkich celów; utrata liczona z sum, nie jako średnia procentów">Razem</td><td></td><td></td>
+          <td class="num">${fmtPct(sum.loss_pct)}</td><td></td><td></td><td></td><td></td>
+          <td class="more"></td><td class="more"></td>
+          <td class="num more">${sum.attempts}</td><td class="num more">${sum.ok}</td>
+          <td class="num more">${sum.timeouts}</td><td class="num more">${sum.errors}</td>`
+        : "";
+      const silent = (data.targets || []).filter((e) => e.data_source === "none").map((e) => (e.target || {}).name);
+      qs("q-stats-nodata").textContent = silent.length ? `Bez pomiarów w tym okresie: ${silent.join(", ")}.` : "";
     }
     const legacyWrap = qs("q-legacy-tcp-wrap");
     const legacyTbody = qs("q-legacy-tcp-tbody");
@@ -866,7 +839,7 @@ const Quality = (() => {
 
   const INCIDENT_KIND_TEXT = { outage: "awaria", degraded: "pogorszenie" };
   const CLOSE_REASON_TEXT = { recovered: "odzyskano", no_data: "brak danych", shutdown: "zamknięcie monitora" };
-  const VERDICT_COLOR = { ok: "#22c55e", degraded: "#f59e0b", outage: "#ef4444" };
+  const VERDICT_COLOR = { ok: "#4cc38a", degraded: "#f2b441", outage: "#ff7a66" };
 
   /**
    * Podpis plakietki „spodziewany” albo `null`.
@@ -898,8 +871,8 @@ const Quality = (() => {
         // zaplanowane”, a nie „nic się nie stało” — trzeba to powiedzieć.
         empty.textContent =
           Number(hidden) > 0
-            ? `Brak nieoczekiwanych incydentów w wybranym zakresie (ukryto spodziewane: ${Number(hidden)}).`
-            : "Brak incydentów w wybranym zakresie.";
+            ? `Brak nieoczekiwanych incydentów w wybranym okresie (ukryto spodziewane: ${Number(hidden)}).`
+            : "Brak incydentów w wybranym okresie.";
         empty.style.display = "";
       }
       return;
@@ -912,8 +885,8 @@ const Quality = (() => {
       tr.className = "q-incident-row";
       const badge = incidentExpectedBadge(inc);
       tr.innerHTML = `
-        <td>${_escHtml(inc.started_at || "")}</td>
-        <td>${_escHtml(inc.ended_at || "otwarty")}</td>
+        <td>${_escHtml(fmtWhen(inc.started_at))}</td>
+        <td>${_escHtml(inc.ended_at ? fmtWhen(inc.ended_at) : "trwa")}</td>
         <td>${_escHtml(inc.target_name || String(inc.target_id ?? ""))}</td>
         <td>${_escHtml(INCIDENT_KIND_TEXT[inc.kind] || inc.kind || "")}${
           badge ? ` <span class="badge badge-gray">${_escHtml(badge)}</span>` : ""
@@ -930,8 +903,8 @@ const Quality = (() => {
     if (!windows || !windows.length) return '<p class="hint">Brak danych o oknach.</p>';
     const chips = windows
       .map((w) => {
-        const color = VERDICT_COLOR[w.verdict] || "#64748b";
-        const title = `${w.window_start || ""}: ${w.verdict || "?"} (strata ${fmtPct(w.loss_pct)}, p95 ${fmtNum(w.p95)} ms)`;
+        const color = VERDICT_COLOR[w.verdict] || "#4a6a7d";
+        const title = `${fmtWhen(w.window_start)}: ${w.verdict || "?"} (strata ${fmtPct(w.loss_pct)}, p95 ${fmtNum(w.p95)} ms)`;
         return `<span class="q-window-chip" style="background:${color}" title="${_escHtml(title)}"></span>`;
       })
       .join("");
@@ -956,7 +929,7 @@ const Quality = (() => {
       .map((diag) => {
         const result = parseDiagResult(diag) || {};
         const hops = result.hops || result.report || [];
-        let html = `<div class="q-diag-entry"><div class="q-diag-head">${_escHtml(diag.tool || "diagnostyka")} — ${_escHtml(diag.started_at || "")} — ${_escHtml(diag.status || "")}</div>`;
+        let html = `<div class="q-diag-entry"><div class="q-diag-head">${_escHtml(diag.tool || "diagnostyka")}, ${_escHtml(fmtWhen(diag.started_at))}, ${_escHtml(diag.status || "")}</div>`;
         if (diag.error) html += `<div class="tool-error">${_escHtml(diag.error)}</div>`;
         if (hops.length) {
           html += '<table class="tool-table"><tr><th scope="col">#</th><th scope="col">Host</th><th scope="col">Strata %</th><th scope="col">Śr. RTT</th></tr>';
@@ -993,18 +966,18 @@ const Quality = (() => {
     if (!loadTests || !loadTests.length) return '<p class="hint">Brak testów obciążeniowych w tym oknie.</p>';
     let html = '<table class="tool-table"><tr><th scope="col">Start</th><th scope="col">Rodzaj</th><th scope="col">Kierunek</th><th scope="col">Status</th></tr>';
     for (const lt of loadTests) {
-      html += `<tr><td>${_escHtml(lt.started_at || "")}</td><td>${_escHtml(lt.kind || "")}</td><td>${_escHtml(lt.direction || "")}</td><td>${_escHtml(lt.status || "")}</td></tr>`;
+      html += `<tr><td>${_escHtml(fmtWhen(lt.started_at))}</td><td>${_escHtml(lt.kind || "")}</td><td>${_escHtml(lt.direction || "")}</td><td>${_escHtml(lt.status || "")}</td></tr>`;
     }
     html += "</table>";
     return html;
   }
 
   function renderIncidentAnnotations(annotations) {
-    if (!annotations || !annotations.length) return '<p class="hint">Brak adnotacji.</p>';
+    if (!annotations || !annotations.length) return '<p class="hint">Brak zgłoszeń.</p>';
     return annotations
       .map(
         (a) =>
-          `<div class="q-annotation-item"><span class="badge badge-gray">zgłoszenie użytkownika</span> <i>${_escHtml(a.at || "")} — ${_escHtml(a.label || "")}</i>${a.note ? `: ${_escHtml(a.note)}` : ""}</div>`
+          `<div class="q-annotation-item"><span>${_escHtml(fmtWhen(a.at))}, ${_escHtml(a.label || "")}${a.note ? `: ${_escHtml(a.note)}` : ""}</span></div>`
       )
       .join("");
   }
@@ -1012,7 +985,7 @@ const Quality = (() => {
   function renderIncidentDetail(data) {
     const inc = data.incident || {};
     return [
-      `<p><b>Cel:</b> ${_escHtml(inc.target_name || "")} · <b>Rodzaj:</b> ${_escHtml(INCIDENT_KIND_TEXT[inc.kind] || inc.kind || "")} · <b>Start:</b> ${_escHtml(inc.started_at || "")} · <b>Koniec:</b> ${_escHtml(inc.ended_at || "otwarty")}</p>`,
+      `<p><b>Cel:</b> ${_escHtml(inc.target_name || "")}<br><b>Rodzaj:</b> ${_escHtml(INCIDENT_KIND_TEXT[inc.kind] || inc.kind || "")}<br><b>Początek:</b> ${_escHtml(fmtWhen(inc.started_at))}<br><b>Koniec:</b> ${_escHtml(inc.ended_at ? fmtWhen(inc.ended_at) : "trwa")}</p>`,
       "<h4>Przebieg okien</h4>",
       renderWindowsStrip(data.windows),
       "<h4>Diagnostyka</h4>",
@@ -1021,7 +994,7 @@ const Quality = (() => {
       renderRelatedTargets(data.related_targets),
       "<h4>Testy obciążeniowe w tym czasie</h4>",
       renderIncidentLoadTests(data.load_tests),
-      "<h4>Adnotacje</h4>",
+      "<h4>Zgłoszenia</h4>",
       renderIncidentAnnotations(data.annotations),
     ].join("\n");
   }
@@ -1088,71 +1061,6 @@ const Quality = (() => {
 
   function closeIncidentDrawer() {
     closeDialog(qs("q-incident-drawer"));
-  }
-
-  // ---------------------------------------------------------------------
-  // adnotacje
-  // ---------------------------------------------------------------------
-
-  function renderAnnotationsList(annotations) {
-    const el = qs("q-annotations-list");
-    if (!el) return;
-    el.innerHTML = "";
-    if (!annotations || !annotations.length) {
-      el.innerHTML = '<p class="hint">Brak adnotacji w wybranym zakresie.</p>';
-      return;
-    }
-    for (const ann of annotations) {
-      const div = document.createElement("div");
-      div.className = "q-annotation-item";
-
-      const text = document.createElement("span");
-      text.className = "q-annotation-text";
-      text.innerHTML = `<span class="badge badge-gray">zgłoszenie użytkownika</span> <i>${_escHtml(ann.at || "")} — ${_escHtml(ann.label || "")}</i>${ann.note ? `: ${_escHtml(ann.note)}` : ""}`;
-
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "btn-remove";
-      delBtn.textContent = "×";
-      delBtn.setAttribute("aria-label", `Usuń adnotację: ${ann.label || ""}`);
-      delBtn.addEventListener("click", async () => {
-        if (!confirm("Usunąć tę adnotację?")) return;
-        try {
-          const resp = await fetch(`/api/quality/annotations/${ann.id}`, { method: "DELETE" });
-          if (!resp.ok) throw new Error(await safeErrorText(resp));
-          await refresh();
-        } catch (e) {
-          alert(`Błąd usuwania adnotacji: ${e.message}`);
-        }
-      });
-
-      div.appendChild(text);
-      div.appendChild(delBtn);
-      el.appendChild(div);
-    }
-  }
-
-  async function onAnnotationSubmit(e) {
-    e.preventDefault();
-    const atRaw = qs("q-annotation-at")?.value.trim() || "";
-    const label = qs("q-annotation-label")?.value || "inne";
-    const note = qs("q-annotation-note")?.value.trim() || "";
-    const body = { label, note: note || null };
-    if (atRaw) body.at = atRaw;
-    try {
-      const resp = await fetch("/api/quality/annotations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!resp.ok) throw new Error(await safeErrorText(resp));
-      setMsg("q-annotation-msg", "Dodano zgłoszenie.", true);
-      const noteEl = qs("q-annotation-note");
-      if (noteEl) noteEl.value = "";
-      await refresh();
-    } catch (err) {
-      setMsg("q-annotation-msg", `Błąd: ${err.message}`, false);
-    }
   }
 
   async function onIncidentAnnotationSubmit(e) {
@@ -1300,7 +1208,6 @@ const Quality = (() => {
         if (!resp.ok) throw new Error(await safeErrorText(resp));
         setMsg("q-targets-msg", "Usunięto cel.", true);
         await refreshTargetsTable();
-        await refresh();
       } catch (err) {
         setMsg("q-targets-msg", `Błąd usuwania: ${err.message}`, false);
       }
@@ -1400,7 +1307,7 @@ const Quality = (() => {
     if (!tbody) return;
     if (!windows.length) {
       tbody.innerHTML =
-        '<tr><td colspan="8" class="tool-muted" style="font-style:italic;text-align:center;">brak okien serwisowych</td></tr>';
+        '<tr><td colspan="8" class="tool-muted">brak okien serwisowych</td></tr>';
       return;
     }
     tbody.innerHTML = windows
@@ -1578,7 +1485,6 @@ const Quality = (() => {
         setMsg("q-loadtest-msg", await safeErrorText(resp), false);
       } else {
         setMsg("q-loadtest-msg", "Uruchomiono test obciążeniowy.", true);
-        await refresh();
       }
     } catch (e) {
       setMsg("q-loadtest-msg", `Błąd sieci: ${e.message}`, false);
@@ -1586,6 +1492,7 @@ const Quality = (() => {
       btn.disabled = false;
       btn.textContent = original;
     }
+    await refreshStatus();
   }
 
   // ---------------------------------------------------------------------
@@ -1711,10 +1618,17 @@ const Quality = (() => {
     return pickBucketSeconds(rangeSeconds);
   }
 
+  let refreshSeq = 0;
+
+  /** Ostrzeżenia nad widokami; niezależne od wybranego okresu i widoku. */
+  function refreshStatus() {
+    return fetchJson("/api/quality/status").then(renderStatus).catch((err) => console.error(err));
+  }
+
   async function refresh(paramsInput) {
     const params = paramsInput instanceof URLSearchParams ? paramsInput : paramsFromInputs();
-    refreshExportLinks(params);
     clearRangeError();
+    const mine = ++refreshSeq;
 
     const bucket = computeBucketSeconds(params);
     const timelineParams = new URLSearchParams(params);
@@ -1737,14 +1651,12 @@ const Quality = (() => {
     statsParams.set("bucket_seconds", String(bucket));
     setLoadingState();
     const settle = (promise, render) =>
-      promise.then(render).catch((err) => showRangeError(err));
+      promise
+        // odpowiedź na poprzednio wybrany okres nie może nadpisać nowszej
+        .then((data) => (mine === refreshSeq ? render(data) : undefined))
+        .catch((err) => (mine === refreshSeq ? showRangeError(err) : undefined));
 
     await Promise.allSettled([
-      settle(fetchJson("/api/quality/status"), renderStatus),
-      settle(fetchJson("/api/targets"), (data) => {
-        targetsCache = data.items || [];
-        renderTargetsTable(targetsCache);
-      }),
       settle(fetchJson(`/api/quality/incidents?${incidentParams}`), (data) => {
         const items = data.items || [];
         lastIncidentCount = items.length;
@@ -1756,7 +1668,6 @@ const Quality = (() => {
         lastTimeline = timeline;
         renderTargetToggles((lastTimeline.targets || []).map((e) => e.target));
         renderChart(lastTimeline);
-        renderAnnotationsList(lastTimeline.annotations || []);
       }),
     ]);
   }
@@ -1772,7 +1683,7 @@ const Quality = (() => {
     if (caption && !lastTimeline) caption.textContent = "Ładowanie wykresu…";
     const tbody = qs("q-stats-tbody");
     if (tbody && !tbody.children.length) {
-      tbody.innerHTML = '<tr><td colspan="14" class="tool-muted" style="font-style:italic;text-align:center;">Ładowanie statystyk…</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" class="tool-muted">Ładowanie statystyk…</td></tr>';
     }
   }
 
@@ -1784,7 +1695,6 @@ const Quality = (() => {
     // `app.js` mogło pobrać konfigurację, zanim ten plik się wykonał.
     ensureConfigApplied();
     wireConfigDirtyTracking();
-    qs("q-annotation-form")?.addEventListener("submit", onAnnotationSubmit);
     qs("q-incident-annotation-form")?.addEventListener("submit", onIncidentAnnotationSubmit);
     qs("q-incident-expected-toggle")?.addEventListener("click", onIncidentExpectedToggle);
     qs("q-incidents-hide-expected")?.addEventListener("change", () => {
@@ -1794,9 +1704,8 @@ const Quality = (() => {
     qs("q-targets-tbody")?.addEventListener("click", onTargetsTableClick);
     qs("q-expected-window-form")?.addEventListener("submit", onAddExpectedWindow);
     qs("q-expected-windows-tbody")?.addEventListener("click", onExpectedWindowsTableClick);
-    // Reguły czyta się przy otwarciu ustawień, a nie przy każdym odświeżeniu
-    // panelu: zmieniają się rzadko, a widać je tylko w tym oknie.
-    qs("open-settings")?.addEventListener("click", refreshExpectedWindows);
+    qs("q-stats-details")?.addEventListener("change", (e) =>
+      qs("q-stats-table").classList.toggle("stats-short", !e.target.checked));
     qs("q-run-loadtest")?.addEventListener("click", onRunLoadTest);
 
     const incidentsBody = qs("q-incidents-tbody");
@@ -1818,15 +1727,6 @@ const Quality = (() => {
       if (e.target === drawer) closeIncidentDrawer();
     });
 
-    if (typeof flatpickr === "function") {
-      flatpickr(qs("q-annotation-at"), {
-        enableTime: true,
-        time_24hr: true,
-        enableSeconds: true,
-        allowInput: true,
-        dateFormat: "Y-m-d H:i:S",
-      });
-    }
   }
 
   if (typeof document !== "undefined") {
@@ -1835,6 +1735,9 @@ const Quality = (() => {
 
   return {
     refresh,
+    refreshStatus,
+    refreshExportLinks,
+    backgroundPlugin: qualityBackgroundPlugin,
     configPayload,
     buildConfigPayload,
     applyConfig,
