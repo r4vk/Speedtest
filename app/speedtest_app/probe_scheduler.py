@@ -477,10 +477,15 @@ class ProbeScheduler:
         self._buffer.clear()
         self._inflight = len(rows)
         self._inflight_rows = rows
+        write = asyncio.ensure_future(_call(self._writer, self._db_path, rows))
         try:
-            written = await _call(self._writer, self._db_path, rows)
+            written = await asyncio.shield(write)
         except asyncio.CancelledError:
-            self._buffer.extendleft(reversed(rows))
+            # A worker thread cannot be cancelled: it still finishes its write.
+            # Wait for the outcome, or rows put back here would be stored twice.
+            await asyncio.wait({write})
+            if write.cancelled() or write.exception() is not None:
+                self._buffer.extendleft(reversed(rows))
             self._inflight = 0
             self._inflight_rows = []
             raise

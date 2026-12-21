@@ -39,6 +39,11 @@ WINDOW = 2.0
 async def drain(rounds: int = 80) -> None:
     for _ in range(rounds):
         await asyncio.sleep(0)
+    # The engine does its database work in threads; spinning the loop alone
+    # does not give them time to finish.
+    await asyncio.sleep(0.004)
+    for _ in range(rounds):
+        await asyncio.sleep(0)
 
 
 class FakeTime:

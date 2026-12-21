@@ -7,6 +7,7 @@ and fake probes. No real timers, no real network, no real sleeping.
 from __future__ import annotations
 
 import asyncio
+import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Callable
@@ -513,6 +514,36 @@ async def test_stop_performs_a_final_flush() -> None:
     await scheduler.stop()
     assert writer.calls == 1
     assert len(writer.batches[0]) == 2
+    assert scheduler.stats().buffered_rows == 0
+
+
+async def test_stopping_in_the_middle_of_a_write_stores_every_row_once() -> None:
+    """The writer runs in a thread, which finishes its write even when cancelled."""
+    fake = FakeTime()
+    started, release = threading.Event(), threading.Event()
+    stored: list[ProbeResult] = []
+
+    def writer(db_path: str, rows: list[ProbeResult]) -> int:
+        started.set()
+        release.wait(5)
+        stored.extend(rows)
+        return len(rows)
+
+    async def probe(target: ProbeTarget) -> ProbeResult:
+        return make_result(target, fake)
+
+    scheduler = build_scheduler(
+        fake, [make_target(1, interval=1.0)], {Protocol.ICMP: probe}, writer=writer, flush_seconds=2.5
+    )
+    await scheduler.start()
+    await fake.advance(2.5)
+    assert await asyncio.to_thread(started.wait, 5)
+
+    stopping = asyncio.create_task(scheduler.stop())
+    await drain()
+    release.set()
+    await stopping
+    assert len(stored) == len({id(row) for row in stored}) == 3
     assert scheduler.stats().buffered_rows == 0
 
 
