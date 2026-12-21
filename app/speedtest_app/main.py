@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import api_ingest, api_quality, api_quality_exports, quality_db, retention
+from . import api_ingest, api_quality, api_quality_exports, quality_db, retention, stream_monitor
 from .api_quality import ExpectedMark
 from .api_retention import router as retention_router
 from .config import AppConfig
@@ -181,12 +181,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.quality_engine = engine
     # Uploaded rows ride the probe buffer; the devices' "last seen" follows each flush.
     engine.scheduler.on_flushed(lambda: api_ingest.ingest.write_pending_seen(cfg.db_path))
+    stream = stream_monitor.StreamMonitor(cfg.db_path, busy=lambda: get_runtime().lock.locked())
+    app.state.stream_monitor = stream
     try:
         await engine.start()
         app.state.tasks = [
             asyncio.create_task(_integrity_check_in_background()),
             asyncio.create_task(_session_heartbeat_loop(tracker, state)),
             asyncio.create_task(speedtest_loop(cfg, state)),
+            asyncio.create_task(stream.loop()),
             asyncio.create_task(
                 send_startup_event(
                     db_path=cfg.db_path,
@@ -221,6 +224,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        await stream.stop()
         tracker.stop(to_iso_z(utc_now()))
         release_connection(cfg.db_path)
 
@@ -236,6 +240,7 @@ app.state.db_path = cfg.db_path
 app.include_router(api_quality.router)
 app.include_router(api_quality_exports.router)
 app.include_router(api_ingest.router)
+app.include_router(stream_monitor.router)
 _BASE_DIR = Path(__file__).resolve().parent.parent
 _STATIC_DIR = _BASE_DIR / "static"
 app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
@@ -347,6 +352,8 @@ class ConfigResponse(BaseModel):
     load_test_duration_seconds: int
     load_test_datagram_len: int
     load_test_directions: str
+    stream_enabled: bool
+    stream_kbps: int
     diagnostics_enabled: bool
     diagnostics_min_interval_seconds: int
     diagnostics_max_per_incident: int
@@ -400,6 +407,8 @@ class ConfigUpdate(BaseModel):
     load_test_duration_seconds: int | None = Field(default=None, ge=1, le=60)
     load_test_datagram_len: int | None = Field(default=None, ge=64, le=65507)
     load_test_directions: Literal["upload", "download", "both"] | None = Field(default=None)
+    stream_enabled: bool | None = Field(default=None)
+    stream_kbps: int | None = Field(default=None, ge=100, le=20000)
     diagnostics_enabled: bool | None = Field(default=None)
     diagnostics_min_interval_seconds: int | None = Field(default=None, ge=30, le=86400)
     diagnostics_max_per_incident: int | None = Field(default=None, ge=1, le=20)

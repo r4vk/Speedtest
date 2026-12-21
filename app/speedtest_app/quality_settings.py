@@ -37,6 +37,9 @@ QUALITY_SETTING_SPECS: dict[str, tuple[type, Any]] = {
     "load_test_duration_seconds": (int, 10),
     "load_test_datagram_len": (int, 1200),
     "load_test_directions": (str, "both"),
+    # continuous stream (stream_monitor.py); off by default: ~4.3 GB a day
+    "stream_enabled": (bool, False),
+    "stream_kbps": (int, 400),
     # §11 — incident diagnostics
     "diagnostics_enabled": (bool, True),
     "diagnostics_min_interval_seconds": (int, 300),

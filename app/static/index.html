@@ -552,6 +552,43 @@
         </section>
       </section>
 
+      <section class="panel" id="stream-panel">
+        <div class="panel-head">
+          <h2>Zacięcia (ciągły strumień)</h2>
+          <label class="toggle-switch">
+            <input type="checkbox" id="s-enabled" />
+            <span class="toggle-slider"></span>
+            <span class="toggle-label">Włączony</span>
+          </label>
+        </div>
+        <p class="hint">
+          Bez przerwy pobiera wideo najniższej jakości z zerowym buforem i wysyła pakiety jak gra. Łapie zacięcia od ok. 0,6 s,
+          których ping co sekundę i test prędkości nie widzą.
+        </p>
+        <p id="s-live" class="q-summary" aria-live="polite">Ładowanie…</p>
+        <p id="s-warnings" class="hint q-hint-warn" style="display:none;"></p>
+        <div class="toolbar">
+          <button id="s-mark" type="button">Teraz się zacięło</button>
+          <label>
+            Przepływność (kb/s)
+            <input id="s-kbps" type="number" min="100" max="20000" step="100" />
+          </label>
+          <span id="s-usage" class="hint"></span>
+          <a id="s-export" class="linkbtn" href="#">CSV: zacięcia</a>
+          <span id="s-msg" class="cfgmsg"></span>
+        </div>
+        <p id="s-summary" class="hint"></p>
+        <div class="table-scroll" style="overflow-x:auto;">
+          <table class="tool-table">
+            <thead>
+              <tr><th>Początek</th><th>Trwało</th><th>Gdzie</th><th>Segment wideo</th><th>Pakiety UDP</th><th>Router</th></tr>
+            </thead>
+            <tbody id="s-events"></tbody>
+          </table>
+        </div>
+        <div id="s-marks" class="q-annotations-list"></div>
+      </section>
+
       <section class="panel" id="quality-panel">
         <div class="panel-head">
           <h2>Jakość łącza</h2>
@@ -779,5 +816,6 @@
     <script defer src="/static/app.js"></script>
     <script defer src="/static/quality.js"></script>
     <script defer src="/static/devices.js"></script>
+    <script defer src="/static/stream.js"></script>
   </body>
 </html>
