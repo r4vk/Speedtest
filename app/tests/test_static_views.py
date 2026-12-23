@@ -98,3 +98,15 @@ console.log(JSON.stringify({{
     assert result["step"] == 2 and result["hours"] == [22, *range(0, 22, 2)]
     # the same wording as overview.duration on the server
     assert result["durations"] == ["5 s", "1 min", "1 min 35 s", "1 h", "1 h 30 min"]
+
+
+def test_every_view_request_can_be_aborted():
+    """Leaving a view or period aborts its requests; the server stops on that signal."""
+    static = Path(__file__).resolve().parents[1] / "static"
+    source = "\n".join(p.read_text(encoding="utf-8") for p in static.glob("*.js"))
+    urls = ("overview?", "stream?", "speed?", "outages?", "blocked-periods?", "report/quality?",
+            "quality/stats?", "quality/timeline?", "quality/incidents?", "quality/compare?")
+    for url in urls:
+        calls = re.findall(rf"[fF]etch\w*\(\s*`/api/{re.escape(url)}[^;]*", source)
+        assert calls, url
+        assert all("signal" in call for call in calls), calls

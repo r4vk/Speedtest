@@ -158,7 +158,7 @@ def _expected_helpers_source() -> str:
 
 
 def _function_source(name: str) -> str:
-    match = re.search(rf"async function {name}\(\) \{{.*?\n\}}", APP_JS, re.S)
+    match = re.search(rf"function {name}\([^)]*\) \{{.*?\n\}}", APP_JS, re.S)
     assert match, f"function not found in app.js: {name}"
     return match.group(0)
 
@@ -179,7 +179,7 @@ def test_the_list_and_the_downtime_figures_share_one_filter():
     the rows come from `/api/outages`. If only one of the two fetches carries
     the `expected` parameter, the headline number contradicts the list under
     it, so both must go through the same helper."""
-    for name in ("loadQuality", "loadOutagesList"):
+    for name in ("loadQuality", "loadSpeedView"):
         assert "withExpectedFilter(" in _function_source(name), name
 
 
@@ -187,7 +187,7 @@ def test_a_running_outage_is_not_offered_the_mark_button():
     """`PATCH /api/outages/{id}/expected` answers 409 while an outage runs, so
     the row must read the payload's `open` flag and show a state instead of a
     control. A button there could only ever produce an error message."""
-    source = _function_source("loadOutagesList")
+    source = _function_source("renderOutages")
 
     assert "it.open" in source
     assert source.index("it.open") < source.index("toggle-expected")

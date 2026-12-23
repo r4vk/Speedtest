@@ -421,3 +421,9 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* Dane poprzedniego okresu zostają na miejscu, ale widać, że czekają na nowe. */
+[aria-busy="true"] {
+  opacity: 0.55;
+  transition: opacity 0.2s 0.25s;
+}

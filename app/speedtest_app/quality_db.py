@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import nullcontext
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from .db import db_conn, streaming_conn
@@ -259,11 +260,18 @@ def insert_probe_results(db_path: str, rows: Sequence[ProbeResult]) -> int:
                 f"VALUES ({placeholders})",
                 values,
             )
+            written = conn.total_changes - before
+            # A row for an hour already reduced (see `probe_blocks`) makes that
+            # block outdated; normally these hours have none and nothing happens.
+            conn.executemany(
+                "DELETE FROM probe_blocks WHERE target_id = ? AND device_id = ? AND hour = ?",
+                {(r.target_id, r.device_id, f"{r.started_at[:13]}:00:00.000Z") for r in rows},
+            )
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")
             raise
-        return conn.total_changes - before
+        return written
 
 
 #: The only columns `stats.compute_stats`, `stats.bucket_rows` and
@@ -362,7 +370,13 @@ def query_probe_metrics(
 
 
 def query_probe_columns(
-    db_path: str, start_iso: str, end_iso: str, target_id: int
+    db_path: str,
+    start_iso: str,
+    end_iso: str,
+    target_id: int,
+    device_id: str | None = None,
+    end_exclusive: bool = False,
+    conn: sqlite3.Connection | None = None,
 ) -> tuple[Sequence[Any], ...]:
     """`query_probe_metrics` of one target as one sequence per :data:`METRIC_COLUMNS`.
 
@@ -370,9 +384,11 @@ def query_probe_columns(
     reading them cost more than the query itself.
     """
     sql, params = _probe_results_query(
-        start_iso, end_iso, target_id, None, None, columns=METRIC_COLUMNS
+        start_iso, end_iso, target_id, None, device_id, columns=METRIC_COLUMNS
     )
-    with db_conn(db_path) as conn:
+    if end_exclusive:
+        sql = sql.replace("started_at <= ?", "started_at < ?")
+    with nullcontext(conn) if conn is not None else db_conn(db_path) as conn:
         cursor = conn.cursor()
         cursor.row_factory = None
         rows = cursor.execute(sql, params).fetchall()

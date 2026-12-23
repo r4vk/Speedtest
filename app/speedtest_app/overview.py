@@ -16,7 +16,7 @@ from . import quality_db, streamwatch
 from .coverage import coverage
 from .db import TimeRange, query_connectivity_periods, query_speed_tests
 from .quality_settings import read_quality_settings
-from .quality_views import db_path_of, get_range, local_iso, range_payload, tz_name
+from .quality_views import cancel_with_client, db_path_of, get_range, local_iso, range_payload, tz_name
 from .stream_monitor import from_epoch, matched_marks, notes_for
 from .streamwatch import LAN, TCP, UNKNOWN, WAN
 from .time_utils import ParsedRange, parse_dt, to_iso_z, utc_now
@@ -149,7 +149,7 @@ def _hour(epoch: float) -> int:
     return datetime.fromisoformat(str(local_iso(from_epoch(epoch)))).hour
 
 
-@router.get("/overview")
+@router.get("/overview", dependencies=[Depends(cancel_with_client)])
 def api_overview(request: Request, pr: ParsedRange = Depends(get_range)) -> dict[str, Any]:
     db_path = db_path_of(request)
     start_iso, end_iso = to_iso_z(pr.start), to_iso_z(pr.end)

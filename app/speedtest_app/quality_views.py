@@ -15,6 +15,7 @@ Two rules are visible all over this module:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import threading
@@ -22,13 +23,15 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, AsyncIterator, Iterable, Mapping, Sequence
 
 from fastapi import HTTPException, Query, Request
 
-from . import quality_db
-from .db import TimeRange, query_connectivity_checks
+from . import probe_blocks, quality_db
+from .cancellation import cancel_event, check_cancelled
+from .db import db_conn
 from .iperf_udp import LoadTestResult, summarize_for_report
+from .probe_blocks import HOUR, POINT_SECONDS, floor_hour
 from .probe_types import ProbeTarget
 from .quality_settings import read_quality_settings
 from .stats import ProbeStats, compute_stats, merge_counters, stats_and_buckets_from_columns
@@ -115,6 +118,30 @@ def get_range(
         return parse_range(from_, to)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"nieprawidłowy zakres czasu: {exc}") from exc
+
+
+async def cancel_with_client(request: Request) -> AsyncIterator[None]:
+    """Stop the handler's database work when the browser drops the request.
+
+    Handlers run in a worker thread that nobody can interrupt, so switching
+    views used to leave the server finishing answers no one was waiting for.
+    The panel aborts such a request, which closes the connection; that is the
+    whole signal, no separate "cancel" call is needed. `db.db_conn` then aborts
+    a running SELECT and refuses to start the next one. For GET routes only.
+    """
+    gone = threading.Event()
+
+    async def watch() -> None:
+        while not await request.is_disconnected():
+            await asyncio.sleep(0.2)
+        gone.set()
+
+    cancel_event.set(gone)
+    task = asyncio.create_task(watch())
+    try:
+        yield
+    finally:
+        task.cancel()
 
 
 def tz_name() -> str:
@@ -302,47 +329,143 @@ _rollup_lock = threading.Lock()
 _rollup_cache: dict[tuple, tuple[float, RawRollup | None]] = {}
 
 
-def raw_rollup(
-    db_path: str, target_id: int, start: datetime, end: datetime, bucket_seconds: float
-) -> RawRollup | None:
-    """Statistics, error histogram and timeline points of one target, from one scan.
+def _on_block_grid(start: datetime, end: datetime, bucket_seconds: float | None) -> bool:
+    """Whether the range has whole hours whose blocks also answer for its points."""
+    if floor_hour(end) - ceil_hour(start) < HOUR:
+        return False
+    if bucket_seconds is None:
+        return True
+    if bucket_seconds != POINT_SECONDS and bucket_seconds % 3600:
+        return False
+    return start.microsecond == 0 and start.timestamp() % bucket_seconds == 0
 
-    ``None`` when the range holds no raw row. The result is shared for
-    `ROLLUP_TTL_SECONDS` between `/quality/stats` and `/quality/timeline`, so
-    that the two requests a page load fires together read and parse the range
-    once instead of twice — and so that both describe exactly the same rows.
-    The key carries the newest probe row id, so a freshly written probe never
-    hides behind an older result, and the range edges at whole-second
-    resolution (the two requests clamp an open end to "now" a few
-    milliseconds apart).
+
+def ceil_hour(moment: datetime) -> datetime:
+    floor = floor_hour(moment)
+    return floor if floor == moment else floor + HOUR
+
+
+def _rollup_from_blocks(
+    db_path: str, device_id: str, target_id: int, start: datetime, end: datetime,
+    bucket_seconds: float | None,
+) -> RawRollup | None:
+    """The whole hours from their blocks, only the edges from raw rows."""
+    first, stop = ceil_hour(start), floor_hour(end)
+    fine = bucket_seconds == POINT_SECONDS
+
+    def edge(a: datetime, b: datetime, end_exclusive: bool) -> probe_blocks.Block:
+        columns = quality_db.query_probe_columns(
+            db_path, to_iso_z(a), to_iso_z(b), target_id,
+            device_id=device_id, end_exclusive=end_exclusive,
+        )
+        return probe_blocks.from_columns(columns, a, b, with_points=fine)
+
+    head = edge(start, first, True) if start < first else None
+    hours = probe_blocks.whole_hours(db_path, device_id, target_id, first, stop)
+    tail = edge(stop, end, False)
+    blocks = [b for b in (head, *hours.values(), tail) if b is not None]
+    stats = probe_blocks.merge(blocks)
+    if not stats.attempts:
+        return None
+
+    points: list[dict[str, Any]] = []
+    if fine:
+        points += head.points if head else []
+        hour = first
+        while hour < stop:
+            if hour in hours:
+                points += hours[hour].points
+            else:  # never measured: empty points, so the chart shows a gap
+                points += probe_blocks.from_columns(((),) * 4, hour, hour + HOUR).points
+            hour += HOUR
+        points += tail.points
+    elif bucket_seconds is not None:
+        width = timedelta(seconds=bucket_seconds)
+        at = start
+        while at < end or (at == end and tail.first_at is not None):
+            inside = [
+                hours[at + HOUR * i] for i in range(int(width / HOUR)) if at + HOUR * i in hours
+            ]
+            partial = at + width > end
+            points.append(probe_blocks.point(at, [*inside, tail] if partial else inside, partial=partial))
+            at += width
+    kinds: Counter[str] = Counter()
+    for block in blocks:
+        kinds.update(block.kinds)
+    return RawRollup(
+        stats=stats, error_kinds=dict(sorted(kinds.items())), points=points,
+        complete_buckets=sum(1 for p in points if not p["partial"]),
+    )
+
+
+def _rollup_from_rows(
+    db_path: str, device_id: str, target_id: int, start: datetime, end: datetime,
+    bucket_seconds: float | None,
+) -> RawRollup | None:
+    started, outcomes, rtts, kinds = quality_db.query_probe_columns(
+        db_path, to_iso_z(start), to_iso_z(end), target_id=target_id, device_id=device_id
+    )
+    if not started:
+        return None
+    # without a bucket width one bucket over the whole range costs nothing extra
+    width = bucket_seconds or max(1.0, (end - start).total_seconds())
+    stats, points = stats_and_buckets_from_columns(started, outcomes, rtts, width, start, end)
+    points = points if bucket_seconds is not None else []
+    return RawRollup(
+        stats=stats,
+        error_kinds=dict(sorted(Counter(filter(None, kinds)).items())),
+        points=points,
+        complete_buckets=sum(1 for point in points if not point["partial"]),
+    )
+
+
+def raw_rollup(
+    db_path: str,
+    target_id: int,
+    start: datetime,
+    end: datetime,
+    bucket_seconds: float | None,
+    *,
+    device_id: str = quality_db.NAS_DEVICE_ID,
+) -> RawRollup | None:
+    """Statistics, error histogram and timeline points of one target.
+
+    ``None`` when the range holds no raw row. Whole hours come from
+    `probe_blocks`; a range or bucket width that does not fall on their grid is
+    computed from the raw rows, with the same result.
+
+    The result is shared for `ROLLUP_TTL_SECONDS` between `/quality/stats` and
+    `/quality/timeline`, which a page load fires together. The key carries the
+    newest probe row id, so a freshly written probe never hides behind an older
+    result, and the range edges at whole-second resolution (the two requests
+    clamp an open end to "now" a few milliseconds apart).
+
+    One rollup is computed at a time; an abandoned request leaves the queue.
     """
-    version = quality_db.probe_results_version(db_path)
-    key = (db_path, target_id, int(start.timestamp()), int(end.timestamp()), bucket_seconds, version)
-    with _rollup_lock:
+    check_cancelled()
+    while not _rollup_lock.acquire(timeout=0.2):
+        check_cancelled()
+    try:
+        check_cancelled()
+        version = quality_db.probe_results_version(db_path)
+        key = (db_path, device_id, target_id, int(start.timestamp()), int(end.timestamp()),
+               bucket_seconds, version)
         now = time.monotonic()
         hit = _rollup_cache.get(key)
         if hit is not None and hit[0] > now:
             return hit[1]
         for stale in [k for k, (expires, _) in _rollup_cache.items() if expires <= now]:
             del _rollup_cache[stale]
-        started, outcomes, rtts, kinds = quality_db.query_probe_columns(
-            db_path, to_iso_z(start), to_iso_z(end), target_id=target_id
-        )
-        rollup: RawRollup | None = None
-        if started:
-            stats, points = stats_and_buckets_from_columns(
-                started, outcomes, rtts, bucket_seconds, start, end
-            )
-            rollup = RawRollup(
-                stats=stats,
-                error_kinds=dict(sorted(Counter(filter(None, kinds)).items())),
-                points=points,
-                complete_buckets=sum(1 for point in points if not point["partial"]),
-            )
+        if _on_block_grid(start, end, bucket_seconds):
+            rollup = _rollup_from_blocks(db_path, device_id, target_id, start, end, bucket_seconds)
+        else:
+            rollup = _rollup_from_rows(db_path, device_id, target_id, start, end, bucket_seconds)
         while len(_rollup_cache) >= _ROLLUP_MAX_ENTRIES:
             del _rollup_cache[next(iter(_rollup_cache))]
-        _rollup_cache[key] = (now + ROLLUP_TTL_SECONDS, rollup)
+        _rollup_cache[key] = (time.monotonic() + ROLLUP_TTL_SECONDS, rollup)
         return rollup
+    finally:
+        _rollup_lock.release()
 
 
 def target_stats_entries(
@@ -371,10 +494,9 @@ def target_stats_entries(
     pooled from rollups. ``raw_rows`` lets a caller that already fetched the
     rows for this very range (the report) hand them over instead of paying for
     a second query. ``bucket_seconds`` (already normalised, see
-    `timeline_bucket_seconds`) makes the raw path go through `raw_rollup`, which
-    the timeline of the same range then reuses.
+    `timeline_bucket_seconds`) lets the timeline of the same range reuse the
+    rollup.
     """
-    start_iso, end_iso = to_iso_z(start), to_iso_z(end)
     allow_raw = raw_range_allowed(start, end)
     bucket = aggregate_bucket_for(start, end)
     entries: list[dict[str, Any]] = []
@@ -382,11 +504,9 @@ def target_stats_entries(
         rollup: RawRollup | None = None
         if raw_rows is not None:
             rows: Sequence[Mapping[str, Any]] = raw_rows.get(target.id) or ()
-        elif allow_raw and bucket_seconds is not None:
+        elif allow_raw:
             rollup = raw_rollup(db_path, target.id, start, end, bucket_seconds)
             rows = ()
-        elif allow_raw:
-            rows = quality_db.query_probe_metrics(db_path, start_iso, end_iso, target_id=target.id)
         else:
             rows = ()
         covered_from: datetime | None
@@ -430,13 +550,13 @@ def legacy_tcp_counters(db_path: str, start: datetime, end: datetime) -> dict[st
     ``None`` when the range holds no legacy row at all, so the panel can hide
     the table instead of showing zeros (spec §1).
     """
-    rows = query_connectivity_checks(
-        db_path, TimeRange(start_iso=to_iso_z(start), end_iso=to_iso_z(end))
-    )
-    if not rows:
-        return None
-    failures = sum(1 for row in rows if not row["is_up"])
-    return {"attempts": len(rows), "failures": failures}
+    with db_conn(db_path) as conn:
+        attempts, failures = conn.execute(
+            "SELECT COUNT(*), SUM(is_up = 0) FROM connectivity_checks "
+            "WHERE checked_at >= ? AND checked_at <= ?",
+            (to_iso_z(start), to_iso_z(end)),
+        ).fetchone()
+    return {"attempts": attempts, "failures": failures} if attempts else None
 
 
 def retention_cutoff(db_path: str, now: datetime, settings: Mapping[str, Any] | None = None) -> datetime:

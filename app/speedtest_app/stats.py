@@ -326,7 +326,7 @@ def _tumbling_from_timed(
     return result
 
 
-def _bucket_point(window_start: datetime, bucket: ProbeStats, *, partial: bool) -> dict[str, Any]:
+def bucket_point(window_start: datetime, bucket: ProbeStats, *, partial: bool) -> dict[str, Any]:
     return {
         "t": to_iso_z(window_start),
         "attempts": bucket.attempts,
@@ -397,7 +397,7 @@ def _bucket_points_from_timed(
 ) -> list[dict[str, Any]]:
     windows = _tumbling_from_timed(ordered, bucket_seconds, start_at, end_at)
     points = [
-        _bucket_point(window_start, bucket, partial=False)
+        bucket_point(window_start, bucket, partial=False)
         for window_start, _window_end, bucket in windows
     ]
     if not include_partial:
@@ -415,7 +415,7 @@ def _bucket_points_from_timed(
         # sits exactly on `end_at` — `query_probe_results` is inclusive there,
         # so dropping it would stop the buckets summing to the statistics.
         return points
-    points.append(_bucket_point(tail_start, _stats_from_timed(tail), partial=True))
+    points.append(bucket_point(tail_start, _stats_from_timed(tail), partial=True))
     return points
 
 
@@ -468,7 +468,7 @@ def stats_and_buckets_from_columns(
 
     edges = [first_at_or_after(start + width * index) for index in range(count + 1)]
     points = [
-        _bucket_point(
+        bucket_point(
             start + width * index,
             _stats_from_columns(started, outcomes, rtts, edges[index], edges[index + 1]),
             partial=False,
@@ -479,5 +479,5 @@ def stats_and_buckets_from_columns(
     stop = bisect_right(started, to_iso_z(end))
     if tail_start < end or (tail_start == end and edges[count] < stop):
         tail = _stats_from_columns(started, outcomes, rtts, edges[count], stop)
-        points.append(_bucket_point(tail_start, tail, partial=True))
+        points.append(bucket_point(tail_start, tail, partial=True))
     return _stats_from_columns(started, outcomes, rtts, 0, len(started)), points

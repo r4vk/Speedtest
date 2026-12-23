@@ -39,6 +39,7 @@ from .quality_views import (
     _loads,
     aggregate_bucket_for,
     aggregate_points,
+    cancel_with_client,
     db_path_of,
     get_range,
     incident_payload,
@@ -395,7 +396,7 @@ def api_quality_status(request: Request) -> dict[str, Any]:
     }
 
 
-@router.get("/quality/stats")
+@router.get("/quality/stats", dependencies=[Depends(cancel_with_client)])
 def api_quality_stats(
     request: Request,
     pr: ParsedRange = Depends(get_range),
@@ -444,7 +445,7 @@ def _aggregate_timeline_points(
     ]
 
 
-@router.get("/quality/timeline")
+@router.get("/quality/timeline", dependencies=[Depends(cancel_with_client)])
 def api_quality_timeline(
     request: Request,
     pr: ParsedRange = Depends(get_range),
@@ -525,7 +526,7 @@ def api_quality_timeline(
 # incidents, annotations, coverage
 # ---------------------------------------------------------------------------
 
-@router.get("/quality/incidents")
+@router.get("/quality/incidents", dependencies=[Depends(cancel_with_client)])
 def api_incidents(
     request: Request,
     pr: ParsedRange = Depends(get_range),

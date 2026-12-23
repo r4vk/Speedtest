@@ -89,12 +89,17 @@ const Quality = (() => {
   const CHART_POINT_BUDGET = 150;
 
   /**
-   * Szerokość kubełka wykresu tak, by zmieścić się w ~150 punktach:
-   * `max(60, ceil(range_seconds/150/60)*60)`.
+   * Szerokość kubełka: najmniejsza, która mieści okres w ~150 punktach (z zapasem na wyrównanie).
+   *
+   * Od doby w górę tylko 10 min, 1 h albo 4 h: takie kubełki serwer ma już policzone
+   * (`probe_blocks.py`), a inne musiałby składać z setek tysięcy surowych prób.
    */
   function pickBucketSeconds(rangeSeconds) {
     const r = Number(rangeSeconds);
     if (!Number.isFinite(r) || r <= 0) return 60;
+    const fits = (width) => r / width <= CHART_POINT_BUDGET * 1.25;
+    const whole = [600, 3600, 14400].find(fits);
+    if (r > 3 * 3600 && whole) return whole;
     return Math.max(60, Math.ceil(r / CHART_POINT_BUDGET / 60) * 60);
   }
 
@@ -302,8 +307,8 @@ const Quality = (() => {
     return `HTTP ${resp.status}`;
   }
 
-  async function fetchJson(url) {
-    const resp = await fetch(url);
+  async function fetchJson(url, signal) {
+    const resp = await fetch(url, { signal });
     if (!resp.ok) {
       throw new Error(await safeErrorText(resp));
     }
@@ -396,7 +401,8 @@ const Quality = (() => {
       if (status.load_test_running) {
         runBtn.disabled = true;
         runBtn.textContent = "Test w toku…";
-        setTimeout(refreshStatus, 5000);
+        clearTimeout(statusTimer); // jeden zegar, a nie kolejny po każdej odpowiedzi
+        statusTimer = setTimeout(refreshStatus, 5000);
       } else if (runBtn.textContent === "Test w toku…") {
         runBtn.disabled = false;
         runBtn.textContent = "Uruchom test obciążeniowy";
@@ -1033,7 +1039,7 @@ const Quality = (() => {
       );
       const openId = currentIncidentId;
       await openIncidentDrawer(openId);
-      await refresh();
+      await refreshView(true);
     } catch (err) {
       setMsg("q-incident-expected-msg", `Błąd: ${err.message}`, false);
       if (btn) btn.disabled = false;
@@ -1051,10 +1057,11 @@ const Quality = (() => {
     renderIncidentExpectedToggle(null);
     showDialog(dlg);
     try {
-      const data = await fetchJson(`/api/quality/incidents/${id}`);
+      const data = await fetchJson(`/api/quality/incidents/${id}`, latest("incident"));
       body.innerHTML = renderIncidentDetail(data);
       renderIncidentExpectedToggle(data.incident || null);
     } catch (e) {
+      if (e.name === "AbortError") return; // otwarto już inny incydent
       body.innerHTML = `<p class="tool-error">Błąd wczytywania incydentu: ${_escHtml(e.message)}</p>`;
     }
   }
@@ -1080,7 +1087,7 @@ const Quality = (() => {
       if (noteEl) noteEl.value = "";
       const openId = currentIncidentId;
       await openIncidentDrawer(openId);
-      await refresh();
+      await refreshView(true);
     } catch (err) {
       setMsg("q-incident-annotation-msg", `Błąd: ${err.message}`, false);
     }
@@ -1607,69 +1614,76 @@ const Quality = (() => {
   // odświeżanie całości
   // ---------------------------------------------------------------------
 
-  function computeBucketSeconds(params) {
-    const fromStr = params.get("from");
-    const toStr = params.get("to");
-    const endMs = toStr ? parseIsoToMs(toStr) : Date.now();
-    const end = endMs == null ? Date.now() : endMs;
-    const startMs = fromStr ? parseIsoToMs(fromStr) : end - 24 * 3600 * 1000;
-    const start = startMs == null ? end - 24 * 3600 * 1000 : startMs;
-    const rangeSeconds = Math.max(0, (end - start) / 1000);
-    return pickBucketSeconds(rangeSeconds);
+  /**
+   * Okres z szerokością kubełka, z początkiem cofniętym do pełnego kubełka.
+   *
+   * Dzięki temu kolejne wejścia pytają o te same kubełki, a „24 h” to zawsze co najmniej doba.
+   */
+  function chartParams(params) {
+    const time = (name, fallback) => {
+      const ms = params.get(name) ? parseIsoToMs(params.get(name)) : null;
+      return ms == null ? fallback : ms;
+    };
+    const end = time("to", Date.now());
+    const start = time("from", end - 24 * 3600e3);
+    const bucket = pickBucketSeconds((end - start) / 1000);
+    const out = new URLSearchParams(params);
+    out.set("from", new Date(Math.floor(start / (bucket * 1000)) * bucket * 1000).toISOString());
+    out.set("bucket_seconds", String(bucket));
+    return out;
   }
 
-  let refreshSeq = 0;
+  let statusTimer;
 
   /** Ostrzeżenia nad widokami; niezależne od wybranego okresu i widoku. */
   function refreshStatus() {
-    return fetchJson("/api/quality/status").then(renderStatus).catch((err) => console.error(err));
+    return fetchJson("/api/quality/status", latest("status"))
+      .then(renderStatus)
+      .catch((err) => err.name !== "AbortError" && console.error(err));
   }
 
-  async function refresh(paramsInput) {
-    const params = paramsInput instanceof URLSearchParams ? paramsInput : paramsFromInputs();
+  async function refresh(params, signal) {
     clearRangeError();
-    const mine = ++refreshSeq;
-
-    const bucket = computeBucketSeconds(params);
-    const timelineParams = new URLSearchParams(params);
-    timelineParams.set("bucket_seconds", String(bucket));
+    const query = chartParams(params);
     //: Filtr idzie na serwer, a nie chowa wierszy na miejscu — `expected_hidden`
     //: i liczniki to odpowiedź serwera, nie coś, co panel sam sobie policzy.
     //: `withExpectedFilter` jest globalną z `app.js`, tą samą, której używa
     //: pulpit, żeby oba panele pisały parametr identycznie.
     const incidentParams = withExpectedFilter(
-      params,
+      query,
       qs("q-incidents-hide-expected")?.checked === true
     );
 
     //: Każda odpowiedź rysuje się, gdy tylko przyjdzie: plakietki stanu i lista
-    //: incydentów nie czekają na najcięższe zapytanie (statystyki i oś czasu
-    //: czytają cały dzień surowych prób). `bucket_seconds` w statystykach nie
-    //: zmienia żadnej liczby — pozwala serwerowi policzyć oba widoki jednym
-    //: przebiegiem po danych.
-    const statsParams = new URLSearchParams(params);
-    statsParams.set("bucket_seconds", String(bucket));
+    //: incydentów nie czekają na najcięższe zapytanie. `bucket_seconds`
+    //: w statystykach nie zmienia żadnej liczby — pozwala serwerowi policzyć
+    //: oba widoki jednym przebiegiem po danych.
     setLoadingState();
     const settle = (promise, render) =>
       promise
         // odpowiedź na poprzednio wybrany okres nie może nadpisać nowszej
-        .then((data) => (mine === refreshSeq ? render(data) : undefined))
-        .catch((err) => (mine === refreshSeq ? showRangeError(err) : undefined));
+        .then((data) => (signal.aborted ? undefined : render(data)))
+        .catch((err) => {
+          if (!signal.aborted) showRangeError(err);
+          throw err; // widok z błędem nie liczy się jako wczytany
+        });
 
-    await Promise.allSettled([
-      settle(fetchJson(`/api/quality/incidents?${incidentParams}`), (data) => {
+    const results = await Promise.allSettled([
+      settle(fetchJson(`/api/quality/incidents?${incidentParams}`, signal), (data) => {
         const items = data.items || [];
         lastIncidentCount = items.length;
         renderSummary();
         renderIncidents(items, data.expected_hidden);
       }),
-      settle(fetchJson(`/api/quality/stats?${statsParams.toString()}`), renderStats),
-      settle(fetchJson(`/api/quality/timeline?${timelineParams.toString()}`), (timeline) => {
+      settle(fetchJson(`/api/quality/stats?${query}`, signal), renderStats),
+      settle(fetchJson(`/api/quality/timeline?${query}`, signal), (timeline) => {
         lastTimeline = timeline;
         renderTargetToggles((lastTimeline.targets || []).map((e) => e.target));
         renderChart(lastTimeline);
       }),
     ]);
+    const failed = results.find((it) => it.status === "rejected");
+    if (failed) throw failed.reason;
   }
 
   /** Od razu pokaż, że dane się ładują, zamiast pustych ramek. */
@@ -1698,7 +1712,7 @@ const Quality = (() => {
     qs("q-incident-annotation-form")?.addEventListener("submit", onIncidentAnnotationSubmit);
     qs("q-incident-expected-toggle")?.addEventListener("click", onIncidentExpectedToggle);
     qs("q-incidents-hide-expected")?.addEventListener("change", () => {
-      refresh().catch((err) => showRangeError(err));
+      refreshView(true);
     });
     qs("q-target-add")?.addEventListener("click", onAddTarget);
     qs("q-targets-tbody")?.addEventListener("click", onTargetsTableClick);
@@ -1749,6 +1763,7 @@ const Quality = (() => {
     incidentExpectedBadge,
     buildChartBoxes,
     pickBucketSeconds,
+    chartParams,
     rateTarget,
     pingAxisCap,
     summarizeStats,

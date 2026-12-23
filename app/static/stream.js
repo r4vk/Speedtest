@@ -8,7 +8,6 @@ const StreamPanel = (() => {
   let lastParams = null;
   let data = null;
   let showAll = false;
-  let seq = 0;
 
   function el(id) {
     return document.getElementById(id);
@@ -147,17 +146,17 @@ const StreamPanel = (() => {
     renderMarks(d.marks);
   }
 
-  async function refresh(params) {
+  async function refresh(params, signal) {
     if (String(params) !== String(lastParams)) showAll = false;
     lastParams = params;
-    const mine = ++seq;
     try {
-      const d = await fetchJsonOrThrow(`/api/stream?${params || ""}`);
-      if (mine !== seq) return;
+      const d = await fetchJsonOrThrow(`/api/stream?${params || ""}`, signal);
       render(d);
       Overview.tickLive();
     } catch (err) {
-      if (mine === seq) el("s-summary").textContent = `Nie udało się pobrać danych: ${err.message}`;
+      if (signal?.aborted) return;
+      el("s-summary").textContent = `Nie udało się pobrać danych: ${err.message}`;
+      throw err;
     }
   }
 

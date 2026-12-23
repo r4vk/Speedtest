@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, Request
 from . import quality_db, streamwatch
 from .csv_utils import csv_response
 from .quality_settings import read_quality_settings
-from .quality_views import db_path_of, get_range, local_iso, range_payload, tz_name
+from .quality_views import cancel_with_client, db_path_of, get_range, local_iso, range_payload, tz_name
 from .time_utils import ParsedRange, parse_dt, to_iso_z
 
 log = logging.getLogger(__name__)
@@ -156,7 +156,7 @@ def event_payload(e: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@router.get("/stream")
+@router.get("/stream", dependencies=[Depends(cancel_with_client)])
 def api_stream(request: Request, pr: ParsedRange = Depends(get_range)) -> dict[str, Any]:
     """State of the stream, its stalls in the range and the user's own reports."""
     db_path = db_path_of(request)

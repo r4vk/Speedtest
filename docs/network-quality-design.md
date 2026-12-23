@@ -474,6 +474,13 @@ ISO (like existing endpoints) plus `"tz": "<zone name>"` at the top level.
 - `GET /api/quality/stats?from&to` → `{"range","tz","coverage":{...},"targets":[{"target":{...},
   "stats":ProbeStats,"note":"ICMP echo loss"|"TCP connect failures"|...}],"legacy_tcp":
   {"attempts","failures"} | null}`
+- Zamknięte godziny są liczone raz i trzymane w `probe_blocks` (dane pochodne: liczniki, punkty co
+  10 min, posortowane RTT). Zakres = bloki pełnych godzin + surowe wiersze brzegów; percentyle
+  pozostają dokładne (nearest-rank po próbkach). Spóźniony wiersz kasuje blok swojej godziny,
+  retencja kasuje bloki usuniętych dni, brakujące powstają przy odczycie albo w tle. Z bloków
+  korzystają kubełki 600 s i wielokrotności 3600 s wyrównane do UTC; inne liczone są z wierszy.
+- Panel przerywa zapytania porzuconego widoku (`AbortController`). Zamknięte połączenie kończy
+  także trwający SELECT (`cancel_with_client`, `db.db_conn`); osobnego żądania anulowania nie ma.
 - `GET /api/quality/timeline?from&to&bucket_seconds=60` → per target list of
   `{"t","attempts","ok","timeouts","errors","loss_pct","p50","p95","max"}`; plus `"incidents"`,
   `"gaps"`, `"load_tests"`, `"annotations"` for a shared axis. Bucket ≥ 10 s; the server caps

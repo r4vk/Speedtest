@@ -23,4 +23,4 @@ def test_every_id_devices_js_looks_up_exists():
 
 
 def test_app_js_refreshes_devices_with_quality():
-    assert "[Quality.refresh(params), Devices.refresh(params)]" in APP_JS
+    assert "[Quality.refresh(params, signal), Devices.refresh(params, signal)]" in APP_JS

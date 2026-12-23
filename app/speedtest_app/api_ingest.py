@@ -18,18 +18,21 @@ from pydantic import BaseModel, Field
 from . import ingest, quality_db
 from .probe_scheduler import BufferFullError, ProbeScheduler
 from .quality_views import (
+    RawRollup,
+    cancel_with_client,
     db_path_of,
     get_range,
     local_iso,
     range_payload,
     raw_range_allowed,
+    raw_rollup,
     stats_payload,
     target_payload,
     timeline_bucket_seconds,
     tz_name,
 )
-from .stats import stats_and_buckets
-from .time_utils import ParsedRange, to_iso_z
+from .stats import ProbeStats
+from .time_utils import ParsedRange
 
 router = APIRouter(prefix="/api")
 
@@ -130,15 +133,14 @@ def _running_scheduler(request: Request) -> ProbeScheduler | None:
     return scheduler if isinstance(scheduler, ProbeScheduler) and scheduler.running else None
 
 
-def _side(rows: list[dict[str, Any]], bucket: float, pr: ParsedRange) -> dict[str, Any]:
-    stats, points = stats_and_buckets(rows, bucket, pr.start, pr.end)
+def _side(rollup: RawRollup | None) -> dict[str, Any]:
     return {
-        "stats": stats_payload(stats),
-        "points": [{**point, "t": local_iso(point["t"])} for point in points],
+        "stats": stats_payload(rollup.stats if rollup else ProbeStats()),
+        "points": [{**p, "t": local_iso(p["t"])} for p in rollup.points] if rollup else [],
     }
 
 
-@router.get("/quality/compare")
+@router.get("/quality/compare", dependencies=[Depends(cancel_with_client)])
 def api_quality_compare(
     request: Request,
     device: str = Query(min_length=1, max_length=40),
@@ -160,20 +162,17 @@ def api_quality_compare(
     if not raw_range_allowed(pr.start, pr.end):
         raise HTTPException(status_code=400, detail="za szeroki zakres dla surowych danych")
     bucket = timeline_bucket_seconds(bucket_seconds, pr.start, pr.end)
-    start_iso, end_iso = to_iso_z(pr.start), to_iso_z(pr.end)
     series = []
     for target in quality_db.list_targets(db_path):
-        theirs = quality_db.query_probe_metrics(
-            db_path, start_iso, end_iso, target_id=target.id, device_id=device
-        )
-        if not theirs:
+        theirs = raw_rollup(db_path, target.id, pr.start, pr.end, bucket, device_id=device)
+        if theirs is None:
             continue
-        ours = quality_db.query_probe_metrics(db_path, start_iso, end_iso, target_id=target.id)
+        ours = raw_rollup(db_path, target.id, pr.start, pr.end, bucket)
         series.append(
             {
                 "target": target_payload(target),
-                "nas": _side(ours, bucket, pr),
-                "device": _side(theirs, bucket, pr),
+                "nas": _side(ours),
+                "device": _side(theirs),
             }
         )
     return {

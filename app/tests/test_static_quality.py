@@ -347,15 +347,16 @@ def test_served_page_has_panel_title_and_claims_no_measurement_host(client):
     [
         (3600, 60),  # 1 h -> 60 s buckets (60 points)
         (86400, 600),  # 24 h -> 10 min buckets (144 points)
-        (2592000, 17280),  # 30 d -> 288 min buckets (150 points, the cap)
+        (604800, 3600),  # 7 d -> 1 h buckets (168 points)
+        (2592000, 14400),  # 30 d -> 4 h buckets (180 points)
     ],
 )
-def test_pick_bucket_seconds_matches_the_150_point_budget(range_seconds, expected_bucket_seconds):
+def test_pick_bucket_seconds_keeps_the_chart_readable(range_seconds, expected_bucket_seconds):
     program = f"{QUALITY_JS}\nconsole.log(Quality.pickBucketSeconds({range_seconds}));"
     result = _run_node(program)
     assert result.returncode == 0, result.stderr
     assert int(result.stdout.strip()) == expected_bucket_seconds
-    assert range_seconds / expected_bucket_seconds <= 150
+    assert range_seconds / expected_bucket_seconds <= 150 * 1.25
 
 
 @requires_node
@@ -789,7 +790,7 @@ def test_quality_js_marks_and_filters_incidents():
 def test_the_incident_list_asks_the_server_to_filter():
     """The checkbox must reach `/api/quality/incidents`, not merely hide rows
     locally — `expected_hidden` and the counters are the server's answer."""
-    match = re.search(r"async function refresh\(paramsInput\) \{.*?\n  \}", QUALITY_JS, re.S)
+    match = re.search(r"async function refresh\(params, signal\) \{.*?\n  \}", QUALITY_JS, re.S)
     assert match, "refresh() not found in quality.js"
     body = match.group(0)
     assert "withExpectedFilter(" in body

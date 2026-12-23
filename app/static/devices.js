@@ -110,8 +110,8 @@ const Devices = (() => {
     if (uploaders().some((d) => d.id === previous)) select.value = previous;
   }
 
-  async function loadDevices() {
-    const resp = await fetch("/api/devices");
+  async function loadDevices(signal) {
+    const resp = await fetch("/api/devices", { signal });
     if (!resp.ok) throw new Error(await errorText(resp));
     devices = (await resp.json()).items || [];
     renderDevicesTable();
@@ -246,7 +246,7 @@ const Devices = (() => {
     });
   }
 
-  async function refreshCompare(params) {
+  async function refreshCompare(params, signal = latest("compare")) {
     const wrap = el("q-compare-wrap");
     const deviceId = el("q-compare-device")?.value;
     if (!wrap) return;
@@ -256,7 +256,7 @@ const Devices = (() => {
     if (!deviceId) return;
     const q = new URLSearchParams(params || "");
     q.set("device", deviceId);
-    const resp = await fetch(`/api/quality/compare?${q}`);
+    const resp = await fetch(`/api/quality/compare?${q}`, { signal });
     const msg = el("q-compare-msg");
     if (!resp.ok) {
       lastCompare = null;
@@ -265,6 +265,7 @@ const Devices = (() => {
       return;
     }
     lastCompare = await resp.json();
+    if (signal.aborted) return;
     const d = lastCompare.device;
     const info = el("q-compare-device-info");
     if (info) info.textContent = `ostatnia wysyłka: ${lastSeen(d.last_seen_at)}, przesunięcie zegara: ${fmtSkew(d.last_skew_ms)}`;
@@ -278,12 +279,14 @@ const Devices = (() => {
     renderCompareChart();
   }
 
-  async function refresh(params) {
-    lastParams = params || (typeof paramsFromInputs === "function" ? paramsFromInputs() : null);
+  async function refresh(params, signal) {
+    // ten sam okres i kubełki co statystyki obok: serwer liczy je wtedy raz
+    lastParams = Quality.chartParams(params || paramsFromInputs());
     try {
-      await loadDevices();
-      await refreshCompare(lastParams);
+      await loadDevices(signal);
+      await refreshCompare(lastParams, signal);
     } catch (err) {
+      if (signal?.aborted) return;
       const msg = el("q-compare-msg");
       if (msg) msg.textContent = String(err && err.message ? err.message : err);
     }
@@ -295,7 +298,10 @@ const Devices = (() => {
   function init() {
     el("q-device-form")?.addEventListener("submit", onAddDevice);
     el("q-devices-tbody")?.addEventListener("click", onDevicesTableClick);
-    el("q-compare-device")?.addEventListener("change", () => refreshCompare(lastParams));
+    el("q-compare-device")?.addEventListener("change", () =>
+      refreshCompare(lastParams).catch((err) => {
+        if (err.name !== "AbortError") el("q-compare-msg").textContent = err.message;
+      }));
     el("q-compare-target")?.addEventListener("change", renderCompareChart);
   }
 

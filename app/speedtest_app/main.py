@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -10,14 +11,15 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Literal
 
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import api_ingest, api_quality, api_quality_exports, overview, quality_db, retention, stream_monitor
+from . import api_ingest, api_quality, api_quality_exports, overview, probe_blocks, quality_db, retention, stream_monitor
 from .api_quality import ExpectedMark
 from .api_retention import router as retention_router
+from .cancellation import QueryCancelled
 from .config import AppConfig
 from .coverage import SessionTracker, clip_to_observed, coverage, observed_intervals
 from .csv_utils import csv_response as _csv_response
@@ -49,6 +51,7 @@ from .quality_settings import (
     read_quality_settings,
     serialize_setting,
 )
+from .quality_views import cancel_with_client
 from .runtime import get_runtime, init_runtime
 from .scheduler import RunningState, run_speedtest_once, speedtest_loop
 from .telemetry import active_heartbeat_loop, send_startup_event
@@ -149,6 +152,26 @@ async def _session_heartbeat_loop(
         _heartbeat_once(tracker)
 
 
+#: Reducing past hours waits for the start-up rush, then takes at most about a
+#: fifth of one core, so probing never has to compete with it.
+BLOCKS_DELAY_SECONDS = 60.0
+BLOCKS_IDLE_SECONDS = 300.0
+
+
+async def _probe_blocks_loop() -> None:
+    """Reduce finished hours ahead of the visits that need them, newest first."""
+    await asyncio.sleep(BLOCKS_DELAY_SECONDS)
+    while True:
+        started = time.monotonic()
+        try:
+            built = await asyncio.to_thread(probe_blocks.build_next, cfg.db_path, utc_now())
+        except Exception:
+            log.warning("Reducing past probe hours failed", exc_info=True)
+            built = None
+        pause = BLOCKS_IDLE_SECONDS if built is None else 4 * (time.monotonic() - started)
+        await asyncio.sleep(pause)
+
+
 async def _warm_up_then_check_integrity() -> None:
     """Index the stream notes before the first visit, and before the check hogs the disk."""
     try:
@@ -196,6 +219,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await engine.start()
         app.state.tasks = [
             asyncio.create_task(_warm_up_then_check_integrity()),
+            asyncio.create_task(_probe_blocks_loop()),
             asyncio.create_task(_session_heartbeat_loop(tracker, state)),
             asyncio.create_task(speedtest_loop(cfg, state)),
             asyncio.create_task(stream.loop()),
@@ -254,6 +278,11 @@ app.include_router(overview.router)
 _BASE_DIR = Path(__file__).resolve().parent.parent
 _STATIC_DIR = _BASE_DIR / "static"
 app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+
+@app.exception_handler(QueryCancelled)
+def _client_gone(_request: Any, _exc: Exception) -> Response:
+    return Response(status_code=499)  # nginx's "client closed request"; nobody reads it
 
 
 @app.get("/", include_in_schema=False)
@@ -666,7 +695,7 @@ async def api_speedtest_run():
     return {"started": True, "running": True}
 
 
-@app.get("/api/speed")
+@app.get("/api/speed", dependencies=[Depends(cancel_with_client)])
 def api_speed(
     from_: str | None = Query(default=None, alias="from"),
     to: str | None = Query(default=None),
@@ -686,7 +715,7 @@ def _overlap_seconds(start: datetime, end: datetime, a: datetime, b: datetime) -
     return seconds if seconds > 0 else 0.0
 
 
-@app.get("/api/outages")
+@app.get("/api/outages", dependencies=[Depends(cancel_with_client)])
 def api_outages(
     from_: str | None = Query(default=None, alias="from"),
     to: str | None = Query(default=None),
@@ -795,7 +824,7 @@ def api_pings(
     return {"range": {"from": to_local_iso(pr.start), "to": to_local_iso(pr.end)}, "items": items}
 
 
-@app.get("/api/blocked-periods")
+@app.get("/api/blocked-periods", dependencies=[Depends(cancel_with_client)])
 def api_blocked_periods(
     from_: str | None = Query(default=None, alias="from"),
     to: str | None = Query(default=None),
@@ -821,7 +850,7 @@ def api_blocked_periods(
     return {"range": {"from": to_local_iso(pr.start), "to": to_local_iso(pr.end)}, "items": items}
 
 
-@app.get("/api/report/quality")
+@app.get("/api/report/quality", dependencies=[Depends(cancel_with_client)])
 def api_report_quality(
     from_: str | None = Query(default=None, alias="from"),
     to: str | None = Query(default=None),

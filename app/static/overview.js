@@ -13,7 +13,7 @@ const Overview = (() => {
   };
   let last = null;
   let action = "";
-  let seq = 0;
+  let ticking = false;
   let lastCause = "";
 
   function el(id) {
@@ -250,7 +250,8 @@ const Overview = (() => {
 
   async function tickLive() {
     const view = currentView();
-    if (document.hidden || (view !== "przeglad" && view !== "zaciecia")) return;
+    if (ticking || document.hidden || (view !== "przeglad" && view !== "zaciecia")) return;
+    ticking = true;
     try {
       const d = await fetchJsonOrThrow("/api/overview/live");
       renderPath(d);
@@ -260,22 +261,23 @@ const Overview = (() => {
       lastCause = d.cause;
     } catch (err) {
       console.error(err); // „Panel nie odpowiada” pokazuje już pasek u góry
+    } finally {
+      ticking = false;
     }
   }
 
-  async function refresh(params) {
-    const mine = ++seq;
+  async function refresh(params, signal) {
     try {
-      const d = await fetchJsonOrThrow(`/api/overview?${params}`);
-      if (mine !== seq) return;
+      const d = await fetchJsonOrThrow(`/api/overview?${params}`, signal);
       last = d;
       renderVerdict(d.verdict);
       renderFacts(d);
       renderRibbon();
       renderHours(d.hours);
     } catch (err) {
-      if (mine !== seq) return;
+      if (signal?.aborted) return;
       renderVerdict({ tone: "none", title: "Nie udało się wczytać danych", detail: err.message, step: "", action: "" });
+      throw err;
     }
   }
 

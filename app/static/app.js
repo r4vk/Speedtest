@@ -39,8 +39,8 @@ function markVerdict(mark) {
   return "ciągły pomiar wtedy nie działał";
 }
 
-async function fetchJsonOrThrow(url) {
-  const resp = await fetch(url);
+async function fetchJsonOrThrow(url, signal) {
+  const resp = await fetch(url, { signal });
   if (!resp.ok) throw new Error(await apiErrorText(resp));
   return resp.json();
 }
@@ -105,6 +105,7 @@ function paramsFromInputs() {
 }
 
 function setRange(range, load = true) {
+  const again = range === currentRange;
   currentRange = RANGE_HOURS.includes(range) || range === "custom" ? range : "24";
   for (const btn of qs("range-presets").children) {
     btn.setAttribute("aria-pressed", String(btn.dataset.range === currentRange));
@@ -113,7 +114,10 @@ function setRange(range, load = true) {
   // Własnego okresu nie zapamiętujemy: następnego dnia byłby myląco stary.
   if (currentRange !== "custom") localStorage.setItem("range", currentRange);
   refreshExports();
-  if (load && currentRange !== "custom") refreshView(true);
+  if (!load || currentRange === "custom") return;
+  // ten sam przycisk drugi raz to prośba o świeże dane
+  if (again) loaded = {};
+  switchView();
 }
 
 /** Otwarty koniec okresu znaczy, że dane mają nadążać za zegarem. */
@@ -124,6 +128,19 @@ function followsNow() {
 /** Dłuższe okresy czytają dużo surowych danych, a przez minutę i tak się nie zmieniają. */
 function autoRefreshMs() {
   return currentRange === "1" || currentRange === "24" ? 60_000 : 600_000;
+}
+
+const abortable = {};
+
+/**
+ * Sygnał dla najnowszego zapytania danego rodzaju; poprzednie jest przerywane.
+ *
+ * Przerwanie zamyka połączenie, a serwer na ten znak porzuca także trwający SELECT.
+ */
+function latest(kind) {
+  abortable[kind]?.abort();
+  abortable[kind] = new AbortController();
+  return abortable[kind].signal;
 }
 
 async function loadVersion() {
@@ -578,16 +595,21 @@ function renderSpeedFacts(items) {
   qs("speed-facts").innerHTML = rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
 }
 
-let speedSeq = 0;
-async function loadChart() {
-  const seq = ++speedSeq;
-  const q = paramsFromInputs().toString();
+/** Wykres pokazuje wszystkie awarie, lista tylko niefiltrowane; bez filtra to jedno zapytanie. */
+function loadSpeedView(params, signal) {
+  const all = fetchJsonOrThrow(`/api/outages?${params}`, signal);
+  const listed = hideExpectedOutages()
+    ? fetchJsonOrThrow(`/api/outages?${withExpectedFilter(params, true)}`, signal)
+    : all;
+  return [loadChart(params, signal, all), loadQuality(params, signal), listed.then(renderOutages)];
+}
+
+async function loadChart(params, signal, allOutages) {
   const [speed, outages, blocked] = await Promise.all([
-    fetchJsonOrThrow(`/api/speed?${q}`),
-    fetchJsonOrThrow(`/api/outages?${q}`),
-    fetchJsonOrThrow(`/api/blocked-periods?${q}&test_type=speed`),
+    fetchJsonOrThrow(`/api/speed?${params}`, signal),
+    allOutages,
+    fetchJsonOrThrow(`/api/blocked-periods?${params}&test_type=speed`, signal),
   ]);
-  if (seq !== speedSeq) return;
   const items = speed.items || [];
   renderSpeedFacts(items);
   if (typeof Chart === "undefined") return;
@@ -730,12 +752,11 @@ function setOutagesError(message) {
   el.style.display = message ? "" : "none";
 }
 
-async function loadQuality() {
-  const params = paramsFromInputs();
-  const resp = await fetch(
-    `/api/report/quality?${withExpectedFilter(params, hideExpectedOutages())}`
+async function loadQuality(params, signal) {
+  const data = await fetchJsonOrThrow(
+    `/api/report/quality?${withExpectedFilter(params, hideExpectedOutages())}`,
+    signal
   );
-  const data = await resp.json();
 
   qs("q-incidents").textContent = `${data.incident_count ?? 0}`;
   qs("q-downtime").textContent = formatSeconds(data.downtime_seconds ?? 0);
@@ -749,10 +770,7 @@ function outageLength(item) {
   return from == null || to == null ? "" : `trwała ${formatSeconds((to - from) / 1000)}`;
 }
 
-async function loadOutagesList() {
-  const params = paramsFromInputs();
-  const resp = await fetch(`/api/outages?${withExpectedFilter(params, hideExpectedOutages())}`);
-  const data = await resp.json();
+async function renderOutages(data) {
   const items = data.items || [];
 
   const note = qs("q-expected-hidden-note");
@@ -814,7 +832,7 @@ async function onOutagesListClick(e) {
       body: JSON.stringify({ expected }),
     });
     if (!resp.ok) throw new Error(await apiErrorText(resp));
-    await Promise.all([loadQuality(), loadOutagesList()]);
+    await refreshView(true);
   } catch (err) {
     setOutagesError(`Nie udało się oznaczyć awarii: ${err.message}`);
     btn.disabled = false;
@@ -838,14 +856,19 @@ function refreshExports() {
 //: Każdy widok pobiera tylko to, co sam pokazuje. Wspólne odświeżanie całości
 //: co 30 s kazało serwerowi czytać całe dni surowych danych dla niewidocznych sekcji.
 const VIEW_LOADERS = {
-  przeglad: (params) => [Overview.refresh(params), Overview.tickLive()],
-  zaciecia: (params) => [StreamPanel.refresh(params)],
-  lacze: (params) => [Quality.refresh(params), Devices.refresh(params)],
-  predkosc: () => [loadChart(), loadQuality(), loadOutagesList()],
+  przeglad: (params, signal) => [Overview.refresh(params, signal), Overview.tickLive()],
+  zaciecia: (params, signal) => [StreamPanel.refresh(params, signal)],
+  lacze: (params, signal) => [Quality.refresh(params, signal), Devices.refresh(params, signal)],
+  predkosc: (params, signal) => [...loadSpeedView(params, signal)],
   narzedzia: () => [],
 };
 let lastRefreshAt = 0;
-let loadedKey = "";
+//: Co każdy widok ma już narysowane: `{ range, at }`. Powrót do świeżego widoku nic nie pobiera.
+let loaded = {};
+//: Przy przeklikiwaniu pobierany jest dopiero widok, na którym ktoś się zatrzymał.
+const SWITCH_PAUSE_MS = 250;
+let lastSwitchAt = 0;
+let switchTimer;
 
 function currentView() {
   const name = location.hash.slice(1);
@@ -860,23 +883,56 @@ function showView() {
     else a.removeAttribute("aria-current");
   }
   qs("range-bar").hidden = view === "narzedzia";
-  refreshView(false);
+  switchView();
 }
 
-/** Wczytaj widoczny widok. Bez `force` świeże dane tego samego widoku zostają. */
+/** Po zmianie widoku albo okresu: poprzednie zapytania stop, nowe od razu lub po chwili spokoju. */
+function switchView() {
+  latest("view");
+  clearTimeout(switchTimer);
+  const hurried = Date.now() - lastSwitchAt < SWITCH_PAUSE_MS;
+  lastSwitchAt = Date.now();
+  if (hurried) switchTimer = setTimeout(() => refreshView(false), SWITCH_PAUSE_MS);
+  else refreshView(false);
+}
+
+function rangeKey() {
+  return currentRange === "custom" ? `${qs("from").value}|${qs("to").value}` : currentRange;
+}
+
+function showLoadedAt(at) {
+  const d = new Date(at);
+  qs("range-updated").textContent = `Stan z ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** Wczytaj widoczny widok. Bez `force` świeże dane tego samego widoku i okresu zostają. */
 async function refreshView(force) {
+  clearTimeout(switchTimer);
   const view = currentView();
-  const key = `${view}|${currentRange}`;
-  if (!force && key === loadedKey && Date.now() - lastRefreshAt < 30_000) return;
-  loadedKey = key;
-  lastRefreshAt = Date.now();
+  const signal = latest("view");
+  const range = rangeKey();
+  if (force) loaded = {};
   refreshExports();
+  const box = qs(`view-${view}`);
+  const done = loaded[view];
+  if (done && done.range === range && Date.now() - done.at < autoRefreshMs()) {
+    lastRefreshAt = done.at;
+    box.removeAttribute("aria-busy");
+    showLoadedAt(done.at);
+    return;
+  }
+  delete loaded[view];
+  const at = Date.now();
+  lastRefreshAt = at;
+  box.setAttribute("aria-busy", "true");
   Quality.refreshStatus();
-  const results = await Promise.allSettled(VIEW_LOADERS[view](paramsFromInputs()));
+  const results = await Promise.allSettled(VIEW_LOADERS[view](paramsFromInputs(), signal));
+  if (signal.aborted) return; // to miejsce zajął już nowszy widok albo okres
+  box.removeAttribute("aria-busy");
   const failed = results.find((it) => it.status === "rejected");
   if (failed) toast(`Nie udało się wczytać danych: ${failed.reason.message}`, false);
-  const now = new Date();
-  qs("range-updated").textContent = `Stan z ${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`;
+  else loaded[view] = { range, at };
+  showLoadedAt(at);
 }
 
 async function refreshAll() {
@@ -901,7 +957,7 @@ document.addEventListener("click", (e) => {
 qs("outagesList")?.addEventListener("click", onOutagesListClick);
 qs("q-hide-expected")?.addEventListener("change", () => {
   // Filtr dotyczy i listy, i liczb nad nia, wiec odswiezamy obie naraz.
-  Promise.all([loadQuality(), loadOutagesList()]).catch((e) => console.error(e));
+  refreshView(true);
 });
 qs("run-speedtest")?.addEventListener("click", async () => {
   const btn = qs("run-speedtest");

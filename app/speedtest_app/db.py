@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterator
 
 from . import connectivity
+from .cancellation import QueryCancelled, cancel_event, check_cancelled
 from .config import AppConfig
 from .time_utils import to_iso_z
 
@@ -55,6 +56,21 @@ def _parse_utc_iso(value: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+#: Finished hours reduced once (`probe_blocks.py`). Derived data only: dropping
+#: the table loses nothing, and an older release ignores it.
+PROBE_BLOCKS_DDL = """
+    CREATE TABLE IF NOT EXISTS probe_blocks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      device_id TEXT NOT NULL,
+      target_id INTEGER NOT NULL REFERENCES probe_targets(id) ON DELETE CASCADE,
+      hour TEXT NOT NULL,
+      header_json TEXT NOT NULL,
+      rtts BLOB NOT NULL,
+      UNIQUE(target_id, device_id, hour)
+    )
+"""
+
+
 def _connect(db_path: str, *, check_same_thread: bool = True) -> sqlite3.Connection:
     conn = sqlite3.connect(
         db_path, timeout=30, isolation_level=None, check_same_thread=check_same_thread
@@ -72,9 +88,19 @@ def _connect(db_path: str, *, check_same_thread: bool = True) -> sqlite3.Connect
 
 @contextmanager
 def db_conn(db_path: str) -> Iterator[sqlite3.Connection]:
+    """A connection of its own; a statement stops midway once the client is gone."""
+    check_cancelled()
+    event = cancel_event.get()
     conn = _connect(db_path)
+    if event is not None:
+        # called every so many SQLite steps; a true result aborts the statement
+        conn.set_progress_handler(event.is_set, 10_000)
     try:
         yield conn
+    except sqlite3.OperationalError as exc:
+        if event is not None and event.is_set():
+            raise QueryCancelled from exc
+        raise
     finally:
         conn.close()
 
@@ -213,7 +239,7 @@ def ensure_db(db_path: str) -> None:
             (str(LEGACY_SCHEMA_VERSION),),
         )
         _migrate(conn)
-        for statement in RANGE_INDEXES:
+        for statement in (*RANGE_INDEXES, PROBE_BLOCKS_DDL):
             conn.execute(statement)
 
 

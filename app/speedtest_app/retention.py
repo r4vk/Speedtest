@@ -155,6 +155,7 @@ def run_retention(
 
     # 2. Delete the raw rows themselves, in short, batched transactions.
     counts["raw_deleted"] = _delete_probe_results_before(db_path, delete_cutoff_iso, settings.batch_size)
+    _delete_older_than(db_path, "probe_blocks", "hour", delete_cutoff_iso)
 
     # 3. Mark the buckets whose raw rows are now gone as such.
     for target in targets:
