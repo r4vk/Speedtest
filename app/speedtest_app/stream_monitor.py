@@ -105,6 +105,11 @@ def from_epoch(epoch: float) -> datetime:
     return datetime.fromtimestamp(epoch, timezone.utc)
 
 
+def warm_up(db_path: str) -> None:
+    """Load the notes index now, so that the first visit does not wait for it."""
+    streamwatch.notes_between(directory_of(db_path), 0, 0)
+
+
 def notes_for(request: Request, pr: ParsedRange) -> list[dict[str, Any]]:
     start, end = pr.start.timestamp(), pr.end.timestamp()
     notes = streamwatch.notes_between(directory_of(db_path_of(request)), start, end)

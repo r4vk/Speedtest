@@ -473,8 +473,55 @@ def load_notes(directory: Path) -> list[dict]:
     return out
 
 
+class NotesIndex:
+    """Czasy wszystkich notatek w pamięci, żeby zapytanie o dobę nie parsowało 90 dni JSON-a.
+
+    Plik tylko rośnie, więc czytany jest sam dopisany ogon. Po `_prune_notes` (nowy plik pod tą
+    samą nazwą) indeks powstaje od zera. Treść zostaje surowa: słowniki 90 dni zajęłyby na NAS-ie
+    kilka razy więcej pamięci niż wiersze.
+    """
+
+    def __init__(self, path: Path):
+        self.path, self.lock = path, threading.Lock()
+        self.inode, self.offset = -1, 0
+        self.rows: list[tuple[float, float, bytes]] = []
+
+    def _sync(self) -> None:
+        try:
+            f = open(self.path, "rb")
+        except FileNotFoundError:
+            self.inode, self.offset, self.rows = -1, 0, []
+            return
+        with f:
+            stat = os.fstat(f.fileno())
+            if stat.st_ino != self.inode or stat.st_size < self.offset:
+                self.inode, self.offset, self.rows = stat.st_ino, 0, []
+            if stat.st_size == self.offset:
+                return
+            f.seek(self.offset)
+            data = f.read()
+        data = data[:data.rfind(b"\n") + 1]  # wiersz w trakcie zapisu poczeka na resztę
+        self.offset += len(data)
+        for line in data.splitlines():
+            try:
+                note = json.loads(line)
+                self.rows.append((note["start"], note.get("end", note["start"]), line))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                pass  # wiersz urwany przy nagłym wyłączeniu
+
+    def between(self, start: float, end: float) -> list[dict]:
+        with self.lock:
+            self._sync()
+            found = [line for a, b, line in self.rows if b >= start and a <= end]
+        return [json.loads(line) for line in found]
+
+
+_notes: dict[Path, NotesIndex] = {}
+
+
 def notes_between(directory: Path, start: float, end: float) -> list[dict]:
-    return [n for n in load_notes(directory) if n.get("end", n["start"]) >= start and n["start"] <= end]
+    path = directory / "zdarzenia.jsonl"
+    return _notes.setdefault(path, NotesIndex(path)).between(start, end)
 
 
 def report(dirs: list[Path], hours: float) -> str:

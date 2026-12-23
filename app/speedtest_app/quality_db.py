@@ -361,6 +361,24 @@ def query_probe_metrics(
     return _dicts(rows)
 
 
+def query_probe_columns(
+    db_path: str, start_iso: str, end_iso: str, target_id: int
+) -> tuple[Sequence[Any], ...]:
+    """`query_probe_metrics` of one target as one sequence per :data:`METRIC_COLUMNS`.
+
+    No dict per row: a day is hundreds of thousands of them, and building and
+    reading them cost more than the query itself.
+    """
+    sql, params = _probe_results_query(
+        start_iso, end_iso, target_id, None, None, columns=METRIC_COLUMNS
+    )
+    with db_conn(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.row_factory = None
+        rows = cursor.execute(sql, params).fetchall()
+    return tuple(zip(*rows)) if rows else ((),) * len(METRIC_COLUMNS)
+
+
 def probe_results_version(db_path: str) -> int:
     """Highest probe row id: moves whenever a probe row is written.
 
@@ -604,7 +622,8 @@ def query_incidents(
     `expected` is `all` (default), `exclude` or `only`; an unknown value is
     read as `all`, so a typo in a query string can never hide an outage.
     """
-    where = ["started_at < ?", "(ended_at IS NULL OR ended_at > ?)"]
+    # The unary `+` keeps SQLite on the `ended_at` index (see `db.RANGE_INDEXES`).
+    where = ["+started_at < ?", "(ended_at IS NULL OR ended_at > ?)"]
     params: list[Any] = [end_iso, start_iso]
     if target_id is not None:
         where.append("target_id = ?")
@@ -613,10 +632,10 @@ def query_incidents(
         where.append("closed_at IS NULL")
     clause = expected_clause(expected)
     if clause is not None:
-        where.append(clause)
+        where.append(f"+{clause}")
     with db_conn(db_path) as conn:
         rows = conn.execute(
-            f"SELECT * FROM incidents WHERE {' AND '.join(where)} ORDER BY started_at ASC, id ASC",
+            f"SELECT * FROM incidents WHERE {' AND '.join(where)} ORDER BY +started_at ASC, id ASC",
             tuple(params),
         ).fetchall()
     return _dicts(rows)

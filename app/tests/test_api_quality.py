@@ -188,13 +188,13 @@ def test_timeline_reuses_the_scan_the_stats_just_made(client, monkeypatch) -> No
     params = {"from": to_iso_z(start), "to": to_iso_z(end), "bucket_seconds": 60}
 
     reads = []
-    real = quality_db.query_probe_metrics
+    real = quality_db.query_probe_columns
 
     def counting(*args, **kwargs):
         reads.append(kwargs.get("target_id"))
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(quality_db, "query_probe_metrics", counting)
+    monkeypatch.setattr(quality_db, "query_probe_columns", counting)
     quality_views._rollup_cache.clear()
 
     stats = client.get("/api/quality/stats", params=params).json()
@@ -237,13 +237,13 @@ def test_stats_and_timeline_of_one_range_share_a_single_scan(client, monkeypatch
     quality_views._rollup_cache.clear()
 
     reads: list[int] = []
-    original = quality_db.query_probe_metrics
+    original = quality_db.query_probe_columns
 
     def counting(*args, **kwargs):
         reads.append(kwargs.get("target_id"))
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(quality_db, "query_probe_metrics", counting)
+    monkeypatch.setattr(quality_db, "query_probe_columns", counting)
     params = {"from": to_iso_z(start), "to": to_iso_z(end), "bucket_seconds": 60}
     stats = client.get("/api/quality/stats", params=params).json()
     timeline = client.get("/api/quality/timeline", params=params).json()

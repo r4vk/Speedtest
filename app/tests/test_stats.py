@@ -457,3 +457,31 @@ def test_bucket_rows_still_orders_unsorted_input():
     assert [point["attempts"] for point in points] == [1, 1, 0, 1]
     assert stats.compute_stats(rows).first_at == _at(5)
     assert stats.compute_stats(rows).last_at == _at(90)
+
+
+def test_column_path_gives_exactly_the_row_path_numbers() -> None:
+    """`/quality/stats` and the timeline use the column path, the report the row path."""
+    import random
+    from datetime import datetime, timedelta, timezone
+
+    from speedtest_app.stats import stats_and_buckets, stats_and_buckets_from_columns
+    from speedtest_app.time_utils import to_iso_z
+
+    rng = random.Random(7)
+    for round_ in range(60):
+        start = datetime(2026, 9, 1, 12, 0, 0, rng.choice([0, 1000, 123456, 999999]), timezone.utc)
+        end = start + timedelta(seconds=rng.choice([0, 59.5, 600, 613.37]))
+        width = rng.choice([10.0, 60.0, 7.0])
+        # the SQL range compares milliseconds, so rows may sit exactly on either edge
+        moments = [start, end, start + timedelta(seconds=width), end - timedelta(milliseconds=1)]
+        moments += [start + (end - start) * rng.random() for _ in range(rng.choice([0, 5, 400]))]
+        moments = [m for m in moments if to_iso_z(start) <= to_iso_z(m) <= to_iso_z(end)]
+        rows = []
+        for at in sorted(to_iso_z(m) for m in moments):
+            outcome = rng.choice(["ok", "ok", "ok", "timeout", "error"])
+            rtt = rng.choice([None, rng.random() * 50]) if outcome == "ok" else None
+            rows.append({"started_at": at, "outcome": outcome, "rtt_ms": rtt})
+        columns = tuple(zip(*(r.values() for r in rows))) if rows else ((), (), ())
+        assert stats_and_buckets_from_columns(*columns, width, start, end) == stats_and_buckets(
+            rows, width, start, end
+        ), round_

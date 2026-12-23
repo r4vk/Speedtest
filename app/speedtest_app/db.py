@@ -26,6 +26,18 @@ log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 3
 
+#: What a view of the last day needs so that it does not walk the whole history.
+#: "Overlaps the range" is `ended_at > from OR ended_at IS NULL`: for a recent
+#: range `started_at < to` matches every row ever written, `ended_at` only the
+#: last few. These rows are written minutes apart, between thousands of probes,
+#: so each one read is a separate seek on a NAS disk. Plain indexes, no schema
+#: version: an older release opens the database just the same.
+RANGE_INDEXES: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_speed_tests_started_at ON speed_tests(started_at)",
+    "CREATE INDEX IF NOT EXISTS idx_incidents_ended_at ON incidents(ended_at)",
+    "CREATE INDEX IF NOT EXISTS idx_connectivity_periods_ended_at ON connectivity_periods(ended_at)",
+)
+
 #: Version created by the legacy DDL below; everything above it is a migration.
 LEGACY_SCHEMA_VERSION = 1
 
@@ -201,6 +213,8 @@ def ensure_db(db_path: str) -> None:
             (str(LEGACY_SCHEMA_VERSION),),
         )
         _migrate(conn)
+        for statement in RANGE_INDEXES:
+            conn.execute(statement)
 
 
 def _ensure_speed_tests_columns(conn: sqlite3.Connection) -> None:
@@ -917,17 +931,18 @@ def query_connectivity_periods(
     if is_up is not None:
         where_is_up = " AND is_up = ?"
         params.append(1 if is_up else 0)
+    # The unary `+` keeps SQLite on the `ended_at` index (see RANGE_INDEXES).
     where_expected = ""
     if expected == "exclude":
-        where_expected = " AND expected = 0"
+        where_expected = " AND +expected = 0"
     elif expected == "only":
-        where_expected = " AND expected = 1"
+        where_expected = " AND +expected = 1"
     with db_conn(db_path) as conn:
         rows = conn.execute(
             f"""
             SELECT id, started_at, ended_at, is_up, expected, expected_source, expected_rule_id
             FROM connectivity_periods
-            WHERE started_at < ?
+            WHERE +started_at < ?
               AND (ended_at IS NULL OR ended_at > ?)
               {where_is_up}
               {where_expected}

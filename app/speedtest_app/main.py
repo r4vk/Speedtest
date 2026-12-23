@@ -149,6 +149,15 @@ async def _session_heartbeat_loop(
         _heartbeat_once(tracker)
 
 
+async def _warm_up_then_check_integrity() -> None:
+    """Index the stream notes before the first visit, and before the check hogs the disk."""
+    try:
+        await asyncio.to_thread(stream_monitor.warm_up, cfg.db_path)
+    except Exception:
+        log.warning("Reading the stream notes ahead of the first visit failed", exc_info=True)
+    await _integrity_check_in_background()
+
+
 async def _integrity_check_in_background() -> None:
     """`PRAGMA quick_check` off the startup path.
 
@@ -186,7 +195,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         await engine.start()
         app.state.tasks = [
-            asyncio.create_task(_integrity_check_in_background()),
+            asyncio.create_task(_warm_up_then_check_integrity()),
             asyncio.create_task(_session_heartbeat_loop(tracker, state)),
             asyncio.create_task(speedtest_loop(cfg, state)),
             asyncio.create_task(stream.loop()),

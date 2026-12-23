@@ -96,3 +96,64 @@ def test_report_lists_the_stalls(client):
     _write(client.app_db_path, [now - 300, now - 120])
     page = client.get("/api/quality/report.html").text
     assert "Krótkie zacięcia" in page and page.count("<td>za routerem</td>") == 3
+
+
+def test_notes_index_follows_the_file(tmp_path, monkeypatch) -> None:
+    """Appended notes show up, a half-written one waits, a pruned file is read anew."""
+    import json
+    import os
+
+    from speedtest_app import streamwatch
+
+    path = tmp_path / "zdarzenia.jsonl"
+    starts = lambda a, b: [n["start"] for n in streamwatch.notes_between(tmp_path, a, b)]  # noqa: E731
+    line = lambda t: json.dumps({"type": "tally", "start": t, "end": t + 5}) + "\n"  # noqa: E731
+
+    assert starts(0, 100) == []
+    path.write_text(line(10) + "{torn\n" + line(20))
+    assert starts(0, 100) == [10, 20]
+    assert starts(12, 19) == [10]
+    with open(path, "a") as f:
+        f.write(line(30)[:9])
+    assert starts(0, 100) == [10, 20]
+    with open(path, "a") as f:
+        f.write(line(30)[9:])
+    # only the notes asked for are parsed once the index stands
+    parsed = []
+    real = json.loads
+    monkeypatch.setattr(streamwatch.json, "loads", lambda raw: parsed.append(raw) or real(raw))
+    assert starts(28, 100) == [30]
+    assert len(parsed) == 2  # the appended line, then the match
+    monkeypatch.undo()
+
+    temp = tmp_path / "zdarzenia.tmp"
+    temp.write_text(line(20) + line(30))
+    os.replace(temp, path)
+    assert starts(0, 100) == [20, 30]
+
+
+def test_a_recent_range_is_read_through_the_ended_at_index(db_path, monkeypatch) -> None:
+    from speedtest_app import db, quality_db
+
+    statements: list[str] = []
+    connect = db._connect
+
+    def traced(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(db, "_connect", traced)
+    day = ("2026-09-01T00:00:00.000Z", "2026-09-02T00:00:00.000Z")
+    for expected in ("all", "exclude", "only"):
+        quality_db.query_incidents(db_path, *day, expected=expected)
+        db.query_connectivity_periods(db_path, db.TimeRange(*day), is_up=False, expected=expected)
+    db.query_speed_tests(db_path, db.TimeRange(*day))
+    monkeypatch.undo()
+
+    selects = [s for s in statements if s.strip().startswith("SELECT")]
+    assert len(selects) == 7
+    with db.db_conn(db_path) as conn:
+        for sql in selects:
+            plan = " ".join(row["detail"] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}"))
+            assert "_ended_at (ended_at>?)" in plan or "idx_speed_tests_started_at" in plan, plan

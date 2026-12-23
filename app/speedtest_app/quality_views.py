@@ -19,6 +19,7 @@ import json
 import math
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Mapping, Sequence
@@ -30,7 +31,7 @@ from .db import TimeRange, query_connectivity_checks
 from .iperf_udp import LoadTestResult, summarize_for_report
 from .probe_types import ProbeTarget
 from .quality_settings import read_quality_settings
-from .stats import ProbeStats, compute_stats, merge_counters, stats_and_buckets
+from .stats import ProbeStats, compute_stats, merge_counters, stats_and_buckets_from_columns
 from .time_utils import ParsedRange, local_tz, parse_dt, parse_range, to_iso_z, to_local_iso
 
 #: Where these measurements were taken (spec §12); shown on every view.
@@ -324,15 +325,17 @@ def raw_rollup(
             return hit[1]
         for stale in [k for k, (expires, _) in _rollup_cache.items() if expires <= now]:
             del _rollup_cache[stale]
-        rows = quality_db.query_probe_metrics(
+        started, outcomes, rtts, kinds = quality_db.query_probe_columns(
             db_path, to_iso_z(start), to_iso_z(end), target_id=target_id
         )
         rollup: RawRollup | None = None
-        if rows:
-            stats, points = stats_and_buckets(rows, bucket_seconds, start, end)
+        if started:
+            stats, points = stats_and_buckets_from_columns(
+                started, outcomes, rtts, bucket_seconds, start, end
+            )
             rollup = RawRollup(
                 stats=stats,
-                error_kinds=error_kinds_histogram(rows),
+                error_kinds=dict(sorted(Counter(filter(None, kinds)).items())),
                 points=points,
                 complete_buckets=sum(1 for point in points if not point["partial"]),
             )

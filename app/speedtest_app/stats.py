@@ -19,6 +19,7 @@ The measurement rules of §1 are encoded here and nowhere else:
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from math import fsum
@@ -140,7 +141,6 @@ def _stats_from_timed(ordered: Sequence[Timed], *, min_samples: int = 1) -> Prob
     slice of it. Taking pairs instead of raw rows is what lets a bucketed view
     parse each ``started_at`` once for the whole range.
     """
-    attempts = len(ordered)
     ok = timeouts = errors = 0
     ok_rtts: list[float] = []
     streak = longest_fail_streak = 0
@@ -163,6 +163,25 @@ def _stats_from_timed(ordered: Sequence[Timed], *, min_samples: int = 1) -> Prob
             # extend a run of unanswered probes, and they are never loss.
             errors += 1
 
+    return _build_stats(
+        ok, timeouts, errors, ok_rtts, longest_fail_streak,
+        _field(ordered[0][1], "started_at") if ordered else None,
+        _field(ordered[-1][1], "started_at") if ordered else None,
+        min_samples,
+    )
+
+
+def _build_stats(
+    ok: int,
+    timeouts: int,
+    errors: int,
+    ok_rtts: list[float],
+    longest_fail_streak: int,
+    first_at: str | None,
+    last_at: str | None,
+    min_samples: int = 1,
+) -> ProbeStats:
+    """The figures of spec §6 from the counters and the replies in time order."""
     measurable = ok + timeouts
     loss_pct = (timeouts / measurable * 100.0) if measurable else None
 
@@ -184,7 +203,7 @@ def _stats_from_timed(ordered: Sequence[Timed], *, min_samples: int = 1) -> Prob
             rtt_variation = fsum(deltas) / len(deltas)
 
     return ProbeStats(
-        attempts=attempts,
+        attempts=ok + timeouts + errors,
         ok=ok,
         timeouts=timeouts,
         errors=errors,
@@ -198,8 +217,8 @@ def _stats_from_timed(ordered: Sequence[Timed], *, min_samples: int = 1) -> Prob
         rtt_variation_ms=rtt_variation,
         rtt_spread_ms=rtt_spread,
         longest_fail_streak=longest_fail_streak,
-        first_at=_field(ordered[0][1], "started_at") if ordered else None,
-        last_at=_field(ordered[-1][1], "started_at") if ordered else None,
+        first_at=first_at,
+        last_at=last_at,
     )
 
 
@@ -398,3 +417,67 @@ def _bucket_points_from_timed(
         return points
     points.append(_bucket_point(tail_start, _stats_from_timed(tail), partial=True))
     return points
+
+
+def _stats_from_columns(
+    started: Sequence[str], outcomes: Sequence[str], rtts: Sequence[float | None], lo: int, hi: int
+) -> ProbeStats:
+    if lo >= hi:
+        return ProbeStats()
+    outs = outcomes[lo:hi]
+    ok, timeouts = outs.count("ok"), outs.count("timeout")
+    streak = longest = 0
+    if timeouts:
+        for outcome in outs:
+            if outcome == "ok":
+                streak = 0
+            elif outcome == "timeout":
+                streak += 1
+                longest = max(longest, streak)
+    ok_rtts = [
+        float(rtt) for outcome, rtt in zip(outs, rtts[lo:hi]) if outcome == "ok" and rtt is not None
+    ]
+    return _build_stats(
+        ok, timeouts, len(outs) - ok - timeouts, ok_rtts, longest, started[lo], started[hi - 1]
+    )
+
+
+def stats_and_buckets_from_columns(
+    started: Sequence[str],
+    outcomes: Sequence[str],
+    rtts: Sequence[float | None],
+    bucket_seconds: float,
+    start_at: datetime,
+    end_at: datetime,
+) -> tuple[ProbeStats, list[dict[str, Any]]]:
+    """:func:`stats_and_buckets` over columns already ordered by ``started``.
+
+    ``started`` must hold only `to_iso_z` strings. Their fixed width makes text
+    order the time order, so the bucket edges are found by bisection and not
+    one timestamp of the range has to be parsed.
+    """
+    if bucket_seconds <= 0:
+        raise ValueError("bucket_seconds must be positive")
+    start, end = _as_utc(start_at), _as_utc(end_at)
+    width = timedelta(seconds=bucket_seconds)
+    count = max(int((end - start) // width), 0)
+
+    def first_at_or_after(moment: datetime) -> int:
+        # `to_iso_z` cuts to milliseconds; an edge must be rounded up instead
+        return bisect_left(started, to_iso_z(moment + timedelta(microseconds=-moment.microsecond % 1000)))
+
+    edges = [first_at_or_after(start + width * index) for index in range(count + 1)]
+    points = [
+        _bucket_point(
+            start + width * index,
+            _stats_from_columns(started, outcomes, rtts, edges[index], edges[index + 1]),
+            partial=False,
+        )
+        for index in range(count)
+    ]
+    tail_start = start + width * count
+    stop = bisect_right(started, to_iso_z(end))
+    if tail_start < end or (tail_start == end and edges[count] < stop):
+        tail = _stats_from_columns(started, outcomes, rtts, edges[count], stop)
+        points.append(_bucket_point(tail_start, tail, partial=True))
+    return _stats_from_columns(started, outcomes, rtts, 0, len(started)), points
