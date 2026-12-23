@@ -157,3 +157,10 @@ def test_a_recent_range_is_read_through_the_ended_at_index(db_path, monkeypatch)
         for sql in selects:
             plan = " ".join(row["detail"] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}"))
             assert "_ended_at (ended_at>?)" in plan or "idx_speed_tests_started_at" in plan, plan
+
+
+def test_neighbouring_stream_tallies_are_one_band() -> None:
+    from speedtest_app.overview import stream_bands
+
+    tallies = [{"start": a, "end": b} for a, b in ((600, 900), (0, 300), (300, 599), (1000, 1200))]
+    assert stream_bands(tallies) == [[0, 900], [1000, 1200]]

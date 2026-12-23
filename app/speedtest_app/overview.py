@@ -7,7 +7,6 @@ tested, and every branch says what the data supports and no more.
 from __future__ import annotations
 
 import statistics
-from datetime import datetime
 from typing import Any, Mapping, Sequence
 
 from fastapi import APIRouter, Depends, Request
@@ -19,7 +18,7 @@ from .quality_settings import read_quality_settings
 from .quality_views import cancel_with_client, db_path_of, get_range, local_iso, range_payload, tz_name
 from .stream_monitor import from_epoch, matched_marks, notes_for
 from .streamwatch import LAN, TCP, UNKNOWN, WAN
-from .time_utils import ParsedRange, parse_dt, to_iso_z, utc_now
+from .time_utils import ParsedRange, local_tz, parse_dt, to_iso_z, utc_now
 
 router = APIRouter(prefix="/api", tags=["overview"])
 
@@ -145,8 +144,18 @@ def duration(seconds: float) -> str:
     return f"{hours} h {minutes} min" if minutes else f"{hours} h"
 
 
-def _hour(epoch: float) -> int:
-    return datetime.fromisoformat(str(local_iso(from_epoch(epoch)))).hour
+def stream_bands(tallies: Sequence[Mapping[str, Any]], slack: float = 90.0) -> list[list[float]]:
+    """When the stream measured, neighbouring tallies joined: a month has thousands.
+
+    The panel joins bands with the same slack, so the picture does not change.
+    """
+    bands: list[list[float]] = []
+    for start, end in sorted((t["start"], t["end"]) for t in tallies):
+        if bands and start - bands[-1][1] <= slack:
+            bands[-1][1] = max(bands[-1][1], end)
+        else:
+            bands.append([start, end])
+    return bands
 
 
 @router.get("/overview", dependencies=[Depends(cancel_with_client)])
@@ -160,6 +169,11 @@ def api_overview(request: Request, pr: ParsedRange = Depends(get_range)) -> dict
     tallies = [n for n in notes if n["type"] == "tally"]
     events = [e for e in summary["events"] if not e.get("own_test")]
     marks = matched_marks(db_path, pr, summary["events"], tallies)
+
+    offset = local_tz().utcoffset(None).total_seconds()  # once, not per tally
+
+    def _hour(epoch: float) -> int:
+        return int((epoch + offset) // 3600 % 24)
 
     measured, stalled, per_hour = [0.0] * 24, [0.0] * 24, [0] * 24
     for t in tallies:
@@ -213,7 +227,7 @@ def api_overview(request: Request, pr: ParsedRange = Depends(get_range)) -> dict
             for h in range(24)
         ],
         "ribbon": {
-            "stream": [[local_iso(from_epoch(t["start"])), local_iso(from_epoch(t["end"]))] for t in tallies],
+            "stream": [[local_iso(from_epoch(a)), local_iso(from_epoch(b))] for a, b in stream_bands(tallies)],
             "stalls": [
                 {"from": local_iso(from_epoch(e["start"])), "seconds": e["end"] - e["start"], "cause": e["cause"]}
                 for e in events[-MAX_RIBBON_EVENTS:]
