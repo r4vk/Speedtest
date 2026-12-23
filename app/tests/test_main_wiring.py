@@ -288,3 +288,11 @@ def test_outage_csv_carries_the_flag(client: TestClient) -> None:
 
     excluded = client.get(f"/api/export/outages.csv?{WIDE_RANGE}&expected=exclude").text.splitlines()
     assert len(excluded) == 2
+
+
+def test_an_update_is_not_hidden_by_the_browser_cache(client) -> None:
+    assert client.get("/").headers["cache-control"] == "no-cache"
+    first = client.get("/static/app.js")
+    assert first.headers["cache-control"] == "no-cache"
+    again = client.get("/static/app.js", headers={"If-None-Match": first.headers["etag"]})
+    assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"

@@ -277,7 +277,20 @@ app.include_router(stream_monitor.router)
 app.include_router(overview.router)
 _BASE_DIR = Path(__file__).resolve().parent.parent
 _STATIC_DIR = _BASE_DIR / "static"
-app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+#: Keep the files, but ask whether they changed (a 304 costs a few hundred
+#: bytes). Without this header a browser guesses how long they stay fresh, and
+#: after an update keeps running the previous version's scripts.
+REVALIDATE = {"Cache-Control": "no-cache"}
+
+
+class RevalidatedStaticFiles(StaticFiles):
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(REVALIDATE)
+        return response
+
+
+app.mount("/static", RevalidatedStaticFiles(directory=str(_STATIC_DIR)), name="static")
 
 
 @app.exception_handler(QueryCancelled)
@@ -287,7 +300,7 @@ def _client_gone(_request: Any, _exc: Exception) -> Response:
 
 @app.get("/", include_in_schema=False)
 def index():
-    return FileResponse(str(_STATIC_DIR / "index.html"))
+    return FileResponse(str(_STATIC_DIR / "index.html"), headers=REVALIDATE)
 
 
 @app.get("/healthz", include_in_schema=False)
